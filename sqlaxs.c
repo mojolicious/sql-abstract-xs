@@ -4,7 +4,7 @@
 
 /* SQL generation in one pass: the arguments are walked once and the statement is written straight into the result
  * string, there is no intermediate tree. Every function here is a port of the default code path of one or more
- * SQL::Abstract 2.000004 and SQL::Abstract::Pg 1.02 methods, named in the comment above it. Rules that keep it safe:
+ * SQL::Abstract 2.000004 and SQL::Abstract::Pg 1.01 methods, named in the comment above it. Rules that keep it safe:
  *
  * - No Perl code runs while a statement is generated. Get-magic of the arguments is run up front (sqlaxs_arg), tied
  *   and magical data is refused afterwards, and neither undef nor references are ever stringified.

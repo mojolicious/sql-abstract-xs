@@ -28,9 +28,9 @@ Microseconds, with Perl 5.42 and PostgreSQL 19 on an Apple M4 Max.
 
 |                      | SQL::Abstract::Pg | SQL::Abstract::XS | SQL written by hand |
 |----------------------|------------------:|------------------:|--------------------:|
-| Generate a statement |              87.1 |              0.34 |                     |
-| SELECT with Mojo::Pg |              93.0 |              36.8 |                35.6 |
-| UPDATE with Mojo::Pg |             131.7 |              37.0 |                35.9 |
+| Generate a statement |              91.4 |              0.36 |                     |
+| SELECT with Mojo::Pg |              95.1 |              36.0 |                35.8 |
+| UPDATE with Mojo::Pg |             131.6 |              37.7 |                36.1 |
 
 The first line is the average of eight typical statements, the other two are whole queries for one row to a local
 database. Most of what a simple query costs with Mojo::Pg today is generating its SQL.

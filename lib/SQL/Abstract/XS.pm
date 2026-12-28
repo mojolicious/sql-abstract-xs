@@ -53,15 +53,15 @@ of L<SQL::Abstract::Pg> built in. It is written in C and generates a typical sta
 microsecond, which is about 250 times faster. That makes generating SQL about as fast as not generating it:
 
                         SQL::Abstract::Pg  SQL::Abstract::XS  SQL written by hand
-  Generate a statement            87.1 us            0.34 us                    -
-  SELECT with Mojo::Pg            93.0 us            36.8 us              35.6 us
-  UPDATE with Mojo::Pg           131.7 us            37.0 us              35.9 us
+  Generate a statement            91.4 us            0.36 us                    -
+  SELECT with Mojo::Pg            95.1 us            36.0 us              35.8 us
+  UPDATE with Mojo::Pg           131.6 us            37.7 us              36.1 us
 
 The first line is the average of eight typical statements, the other two are whole queries for one row to a local
 PostgreSQL server. See L</"PERFORMANCE">.
 
 For everything both modules accept, the SQL and the bind values are exactly the same as those of L<SQL::Abstract::Pg>
-1.02 with L<SQL::Abstract> 2.000004, down to the whitespace. What they do not have in common:
+1.01 with L<SQL::Abstract> 2.000004, down to the whitespace. What they do not have in common:
 
 =over 2
 
@@ -386,7 +386,7 @@ Different on purpose:
 L</"array_datatypes"> cannot be turned off. This is what L<SQL::Abstract> does by default since version 2.000004.
 
 =item * C<{-json =E<gt> $value}> as a value in L</"insert"> and L</"update"> becomes C<{json =E<gt> $value}>, as it
-did with older versions of L<SQL::Abstract>. With version 2.000004 L<SQL::Abstract::Pg> 1.02 does not get to see it,
+did with older versions of L<SQL::Abstract>. With version 2.000004 L<SQL::Abstract::Pg> 1.01 does not get to see it,
 and the hash is passed on as it is.
 
 =item * An empty string for C<returning> in L</"update"> and L</"delete"> is no C<RETURNING> clause. The original
@@ -464,25 +464,26 @@ All of this is tested, some of it with random statements. See F<docs/Design.md> 
 
 =head1 PERFORMANCE
 
-Measured with Perl 5.42 and PostgreSQL 19 on an Apple M4 Max, with F<xt/bench.pl> and F<xt/bench-pg.pl> from the
-repository. Times are microseconds for one statement, generated from arguments that already exist.
+Measured with Perl 5.42, L<SQL::Abstract> 2.000004 and PostgreSQL 19 on an Apple M4 Max, with F<xt/bench.pl> and
+F<xt/bench-pg.pl> from the repository. Times are microseconds for one statement, generated from arguments that already
+exist.
 
                       SQL::Abstract::XS  SQL::Abstract::Pg  faster
-  Select by key                    0.17               49.1    294x
-  Select typical                   0.51              128.1    249x
-  Select with join                 0.39               94.5    241x
-  Select with or                   0.40               99.8    250x
-  Insert                           0.35               82.6    235x
-  Insert upsert                    0.43              114.5    269x
-  Update                           0.28               87.1    313x
-  Delete                           0.16               40.7    254x
+  Select by key                    0.18               51.3    287x
+  Select typical                   0.56              134.2    241x
+  Select with join                 0.41               98.8    240x
+  Select with or                   0.43              103.1    241x
+  Insert                           0.37               87.6    239x
+  Insert upsert                    0.45              120.9    267x
+  Update                           0.30               91.3    304x
+  Delete                           0.18               43.7    246x
 
-Returning a finished statement and its values from a plain Perl sub takes 0.13 microseconds on average, so there is
+Returning a finished statement and its values from a plain Perl sub takes 0.14 microseconds on average, so there is
 not much left to gain. Against a database on the same machine, one query for one row with L<Mojo::Pg>:
 
                       SQL::Abstract::Pg  SQL::Abstract::XS  SQL written by hand
-  Select by key                 93.0 us            36.8 us              35.6 us
-  Update by key                131.7 us            37.0 us              35.9 us
+  Select by key                 95.1 us            36.0 us              35.8 us
+  Update by key                131.6 us            37.7 us              36.1 us
 
 =head1 ACKNOWLEDGEMENTS
 

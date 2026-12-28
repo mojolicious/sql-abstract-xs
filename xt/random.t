@@ -68,7 +68,7 @@ sub child {
       next;
     }
 
-    # SQL::Abstract 2.000004 binds {-json => ...} in values before SQL::Abstract::Pg 1.02 gets to see it, so
+    # SQL::Abstract 2.000004 binds {-json => ...} in values before SQL::Abstract::Pg 1.01 gets to see it, so
     # {-json => ...} and {json => ...} are the same bind value here
     for (@got, @want) {
       my $value = ref $_ eq 'ARRAY' && @$_ == 2 ? $_->[1] : $_;
