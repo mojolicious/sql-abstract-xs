@@ -1,6 +1,9 @@
 Revision history for SQL::Abstract::XS
 
 1.01  unreleased
+        - Fixed compilation with C++ compilers and with iso646.h.
+        - Arguments are now handled by XS typemaps. A tied argument that frees another argument while it is fetched
+          is no longer guarded against.
 
 1.00  2026-12-28
         - First release.

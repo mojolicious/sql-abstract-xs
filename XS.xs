@@ -2,34 +2,19 @@
  *
  * This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself. */
 
-/* Thin shim: every XSUB forwards to sqlaxs.c and pushes the result. */
+/* Thin shim: the typemaps fetch the arguments, every XSUB forwards them to sqlaxs.c and returns the result. */
 
 #define PERL_NO_GET_CONTEXT
 #include "sqlaxs.h"
 
-/* Perl does not count references for what is on its stack, so fetching a tied argument can free another argument.
- * If any of them has magic, all of them are kept alive until the statement is done. */
-#define KEEP_ARGS \
-  STMT_START { \
-    I32 i_, j_; \
-    for (i_ = 0; i_ < items; i_++) \
-      if (SvGMAGICAL(ST(i_))) { \
-        for (j_ = 0; j_ < items; j_++) sv_2mortal(SvREFCNT_inc_simple_NN(ST(j_))); \
-        break; \
-      } \
-  } STMT_END
+/* An argument without magic: tied and other magical scalars are fetched once, into a copy. This is the only place
+ * where Perl code may run. The type only exists to give arguments a typemap. */
+typedef SV *fetched_sv;
+#define FETCHED(sv) (SvGMAGICAL(sv) ? sv_mortalcopy(sv) : (sv))
 
-/* The arguments are not needed anymore at this point, so the results can take their place on the stack. A tied
- * argument may have run Perl code that reallocated the stack, so the stack pointer is fetched again first. */
-#define RESET_STACK \
-  STMT_START { \
-    SPAGAIN; \
-    SP -= items; \
-  } STMT_END
-
+/* The statement and its bind values, or only the statement in scalar context */
 #define RETURN_STATEMENT \
   STMT_START { \
-    RESET_STACK; \
     if (GIMME_V == G_LIST) { \
       SSize_t i_; \
       EXTEND(SP, cx.nbind + 1); \
@@ -43,101 +28,98 @@ MODULE = SQL::Abstract::XS  PACKAGE = SQL::Abstract::XS
 
 PROTOTYPES: DISABLE
 
-void
+TYPEMAP: <<END
+const sqlaxs_opts *	T_SQLAXS_SELF
+fetched_sv		T_SQLAXS_ARG
+
+INPUT
+T_SQLAXS_SELF
+	$var = sqlaxs_self(aTHX_ $arg)
+T_SQLAXS_ARG
+	$var = FETCHED($arg)
+END
+
+SV *
 new(klass, ...)
-    SV *klass
+    fetched_sv klass
   PREINIT:
     I32 i;
-    SV *arg;
-  PPCODE:
-    KEEP_ARGS;
-
-    /* No pointer into the stack is kept while magic runs, not even for the assignment */
-    for (i = 0; i < items; i++) {
-      arg   = sqlaxs_arg(aTHX_ ST(i));
-      ST(i) = arg;
-    }
-    klass = sqlaxs_new(aTHX_ ST(0), &ST(1), items - 1);
-    RESET_STACK;
-    XPUSHs(klass);
+  CODE:
+    for (i = 1; i < items; i++) ST(i) = FETCHED(ST(i));
+    RETVAL = sqlaxs_new(aTHX_ klass, &ST(1), items - 1);
+  OUTPUT:
+    RETVAL
 
 void
-select(self, table, fields = NULL, where = NULL, order = NULL)
-    SV *self
-    SV *table
-    SV *fields
-    SV *where
-    SV *order
+select(self, table, fields = &PL_sv_undef, where = &PL_sv_undef, order = &PL_sv_undef)
+    const sqlaxs_opts *self
+    fetched_sv table
+    fetched_sv fields
+    fetched_sv where
+    fetched_sv order
   PREINIT:
     sqlaxs_ctx cx;
   PPCODE:
-    KEEP_ARGS;
     sqlaxs_select(aTHX_ &cx, self, table, fields, where, order);
     RETURN_STATEMENT;
 
 void
-insert(self, table, data, options = NULL)
-    SV *self
-    SV *table
-    SV *data
-    SV *options
+insert(self, table, data, options = &PL_sv_undef)
+    const sqlaxs_opts *self
+    fetched_sv table
+    fetched_sv data
+    fetched_sv options
   PREINIT:
     sqlaxs_ctx cx;
   PPCODE:
-    KEEP_ARGS;
     sqlaxs_insert(aTHX_ &cx, self, table, data, options);
     RETURN_STATEMENT;
 
 void
-update(self, table, set, where = NULL, options = NULL)
-    SV *self
-    SV *table
-    SV *set
-    SV *where
-    SV *options
+update(self, table, set, where = &PL_sv_undef, options = &PL_sv_undef)
+    const sqlaxs_opts *self
+    fetched_sv table
+    fetched_sv set
+    fetched_sv where
+    fetched_sv options
   PREINIT:
     sqlaxs_ctx cx;
   PPCODE:
-    KEEP_ARGS;
     sqlaxs_update(aTHX_ &cx, self, table, set, where, options);
     RETURN_STATEMENT;
 
 void
-delete(self, table, where = NULL, options = NULL)
-    SV *self
-    SV *table
-    SV *where
-    SV *options
+delete(self, table, where = &PL_sv_undef, options = &PL_sv_undef)
+    const sqlaxs_opts *self
+    fetched_sv table
+    fetched_sv where
+    fetched_sv options
   PREINIT:
     sqlaxs_ctx cx;
   PPCODE:
-    KEEP_ARGS;
     sqlaxs_delete(aTHX_ &cx, self, table, where, options);
     RETURN_STATEMENT;
 
 void
-where(self, where = NULL, order = NULL)
-    SV *self
-    SV *where
-    SV *order
+where(self, where = &PL_sv_undef, order = &PL_sv_undef)
+    const sqlaxs_opts *self
+    fetched_sv where
+    fetched_sv order
   PREINIT:
     sqlaxs_ctx cx;
   PPCODE:
-    KEEP_ARGS;
     sqlaxs_where(aTHX_ &cx, self, where, order);
     RETURN_STATEMENT;
 
 void
-values(self, data = NULL)
-    SV *self
-    SV *data
+values(self, data = &PL_sv_undef)
+    const sqlaxs_opts *self
+    fetched_sv data
   PREINIT:
     sqlaxs_ctx cx;
     SSize_t i;
   PPCODE:
-    KEEP_ARGS;
     sqlaxs_values(aTHX_ &cx, self, data);
-    RESET_STACK;
     if (GIMME_V == G_LIST) {
       if (cx.nbind > 0) EXTEND(SP, cx.nbind);
       for (i = 0; i < cx.nbind; i++) PUSHs(cx.bind[i]);

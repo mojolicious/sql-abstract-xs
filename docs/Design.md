@@ -15,7 +15,7 @@ of those would cost speed or add ways to break, and the module this replaces alr
 
 ## Layout
 
-    XS.xs       argument counts and return values, nothing else
+    XS.xs       typemaps for the arguments and return values, nothing else
     sqlaxs.h    the state of one statement, and what XS.xs calls
     sqlaxs.c    everything else, in the order: output, input, bind values, names, operators, expressions,
                 clauses, objects and statements
@@ -23,6 +23,9 @@ of those would cost speed or add ways to break, and the module this replaces alr
 
 All logic is in `sqlaxs.c` so that `gcov` measures it. Most functions are a port of one method of the two original
 modules, named in the comment above them. When behaviour is in question, that method is the specification.
+
+A string that comes from the input, a hash key or the buffer of a scalar, is passed around as a `slice`: pointer,
+length and UTF-8 flag in one struct. An operator that has been normalized is a `slice` too.
 
 ## One pass, no tree
 
@@ -85,11 +88,14 @@ have the UTF-8 flag (`key_cmp`).
 
 ## Rules that keep it safe
 
+Following Perl and XS best practice comes before being defensive. A rule here must not be the reason for code that
+reinvents what `perlapi` or XS already provide, and it does not have to hold against a caller that sabotages itself.
+
 Each of these has tests in `t/20-hardening.t` unless another file is named. Do not weaken one without replacing what
 it protects against.
 
-1. **No Perl code runs while a statement is generated.** `sqlaxs_arg` runs get-magic on the arguments, before
-   anything else. After that:
+1. **No Perl code runs while a statement is generated.** The typemaps in `XS.xs` run get-magic on the arguments
+   (`sqlaxs_self`, `FETCHED`), before a statement is started. After that:
    - a value with get-magic is an error (`check_magic`), taint magic excepted
    - an array or hash with magic is an error (`check_container`), unless it is weak reference bookkeeping or data
      an XS module attached, which nothing we call looks at. Arrays are only read with `AvARRAY` and `AvFILLp`,
@@ -108,9 +114,9 @@ it protects against.
 3. **Errors are `croak` and nothing needs cleaning up.** Everything allocated is a mortal or owned by one. No
    `malloc`, no `SAVEDESTRUCTOR`. Every hash is left with its iterator reset, the way `keys` leaves it, so an `each`
    in the caller's code works afterwards. That includes a `croak` inside an iteration.
-4. **The Perl stack is only touched in `XS.xs`**, and its pointer is fetched again after generation, because
-   fetching a tied argument can move the stack. Perl does not count references for what is on the stack, so the
-   fetch could also free another argument. If any argument has magic, all of them are kept alive first (`KEEP_ARGS`).
+4. **The Perl stack is only touched in `XS.xs`**, with what XS provides for it: typemaps, default values, `RETVAL`
+   and `PPCODE`. Perl does not count references for what is on the stack, so like every XSUB this relies on the
+   caller: a tied argument that frees another argument while it is fetched is not guarded against.
 5. **All writes go through `put` or follow a `NEED`**, and `grow` checks for overflow.
 6. **Strict input.** Unknown options, wrong types, empty or `NUL`-containing names, operators that are not printable
    ASCII or too long: all errors that name the offending part. Names in messages are shortened and cleaned (`show`).
@@ -126,7 +132,8 @@ it protects against.
 - Plain `ExtUtils::MakeMaker` with static metadata. No probing, no generated code, no environment switches.
 - Core modules only, for configuring, running and testing. SQL::Abstract is never a dependency, only the author tests
   in `xt/` use it.
-- C89, and from the C library only `mem*`, `str*` and `qsort`. No compiler extensions.
+- C89, and from the C library only `mem*`, `str*` and `qsort`. No compiler extensions. It also has to compile as C++,
+  which perl itself can be built with: no `or`, `not`, `new` or `class` as names. CI checks that.
 - Only documented functions and macros from `perlapi`, with `ppport.h` for old perls. No custom ops, no call checkers,
   no interpreter internals. Run `perl ppport.h --compat-version=5.16.0 XS.xs sqlaxs.c sqlaxs.h` after adding a call.
 - No warning flags in the build, they belong in CI. A new compiler must not break an install.

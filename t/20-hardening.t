@@ -38,11 +38,6 @@ sub error_like {
     '${}'    => sub { $SQLAXSTestCounter::CALLS++; \'x' },
     fallback => 1;
 
-  # Runs any code when it is fetched
-  package SQLAXSTestCode;
-  sub TIESCALAR { my ($class, $cb) = @_; bless {cb => $cb}, $class }
-  sub FETCH     { $_[0]{cb}->() }
-
   # Makes the Perl stack grow while the arguments are fetched
   package SQLAXSTestStack;
   sub TIESCALAR { my ($class, $value) = @_; bless \$value, $class }
@@ -226,22 +221,6 @@ subtest 'The Perl stack can move while arguments are fetched' => sub {
   tie my $quote, 'SQLAXSTestStack', '`';
   is scalar SQL::Abstract::XS->new(name_sep => '.', quote_char => $quote)->select('t'), 'SELECT * FROM `t`', 'new';
   is_deeply [map { scalar $sql->select($table) } 1 .. 3], [('SELECT * FROM "users"') x 3], 'in a list';
-};
-
-subtest 'Fetching an argument cannot free another one' => sub {
-  my %args = (table => 'users', where => {name => 'sri'}, set => {name => 'kraih'});
-  tie my $order, 'SQLAXSTestCode', sub { %args = (); 'id' };
-  is_deeply [$sql->where($args{where}, $order)], [' WHERE ( "name" = ? ) ORDER BY "id"', 'sri'], 'conditions are kept';
-
-  %args = (table => 'users', where => {name => 'sri'}, set => {name => 'kraih'});
-  tie my $options, 'SQLAXSTestCode', sub { %args = (); {returning => 'id'} };
-  is_deeply [$sql->update($args{table}, $args{set}, $args{where}, $options)],
-    ['UPDATE "users" SET "name" = ? WHERE "name" = ? RETURNING "id"', 'kraih', 'sri'], 'everything is kept';
-
-  my @options = (quote_char => '`');
-  tie my $name_sep, 'SQLAXSTestCode', sub { @options = (); '.' };
-  is scalar SQL::Abstract::XS->new(@options, name_sep => $name_sep)->select('a.b'), 'SELECT * FROM `a`.`b`',
-    'options are kept';
 };
 
 subtest 'Hash iterators are left the way "keys" leaves them' => sub {

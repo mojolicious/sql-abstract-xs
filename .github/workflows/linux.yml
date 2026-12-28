@@ -39,5 +39,8 @@ jobs:
           cpanm -n Test::Pod Test::Pod::Coverage TAP::Formatter::GitHubActions
       - name: Build
         run: perl Makefile.PL && make
+      - name: Check that it compiles as C++
+        if: matrix.perl-version == '5.40'
+        run: c++ -x c++ -fsyntax-only $(perl -MExtUtils::Embed -e ccopts) -I. sqlaxs.c XS.c
       - name: Run tests
         run: prove --merge --formatter TAP::Formatter::GitHubActions -b t xt

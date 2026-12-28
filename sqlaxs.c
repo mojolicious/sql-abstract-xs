@@ -6,7 +6,7 @@
  * string, there is no intermediate tree. Every function here is a port of the default code path of one or more
  * SQL::Abstract 2.000004 and SQL::Abstract::Pg 1.01 methods, named in the comment above it. Rules that keep it safe:
  *
- * - No Perl code runs while a statement is generated. Get-magic of the arguments is run up front (sqlaxs_arg), tied
+ * - No Perl code runs while a statement is generated. Get-magic of the arguments is run up front (XS.xs), tied
  *   and magical data is refused afterwards, and neither undef nor references are ever stringified.
  * - Everything allocated is owned by a mortal, so exceptions can be thrown anywhere.
  * - Nesting is limited, so circular data ends in an exception and not in a stack overflow.
@@ -29,21 +29,23 @@
 #define MAX_SQL   0x3fffffff
 #define MAX_BINDS 65535
 
-typedef sqlaxs_ctx ctx;
+typedef sqlaxs_ctx   ctx;
+typedef sqlaxs_slice slice;
 
 /* Parsed once in new(), so options cost nothing per statement */
 struct sqlaxs_opts {
-  char ql[MAX_OPT], qr[MAX_OPT], esc[MAX_OPT], sep[MAX_OPT];
+  char quote_left[MAX_OPT], quote_right[MAX_OPT], escape[MAX_OPT], name_sep[MAX_OPT];
   char cmp[MAX_OP + 2], cmp_json[MAX_OP + 2], cmp_raw[MAX_OP];
   char sqltrue[MAX_LIT], sqlfalse[MAX_LIT];
-  U8   qll, qrl, escl, sepl, cmpl, cmp_jsonl, cmp_rawl, truel, falsel;
+  U8   quote_left_len, quote_right_len, escape_len, name_sep_len;
+  U8   cmp_len, cmp_json_len, cmp_raw_len, sqltrue_len, sqlfalse_len;
   I8   cmp_null;      /* "column => undef" is IS NULL (1), IS NOT NULL (0) or an error (-1) */
   bool lower, columns, logic_or, whole_names;
   bool simple;        /* one byte closes and escapes a quoted identifier */
   bool taint;         /* an option that ends up in every statement was tainted */
 };
 
-/* Its address marks our objects, see sqlaxs_new */
+/* Its address marks our objects, see make_object */
 static const MGVTBL sqlaxs_vtbl = {0, 0, 0, 0, 0, 0, 0, 0};
 
 /* What an expression turned into. SQL::Abstract tells "expanded to nothing" (UNDEF) from "rendered as an empty
@@ -75,8 +77,21 @@ enum {
   K_RENDER   /* operators SQL::Abstract only uses internally */
 };
 
+/* A leading "-and" or "-or" in a list of values */
+enum { LOGIC_NONE, LOGIC_AND, LOGIC_OR };
+
+enum { DIR_NONE, DIR_ASC, DIR_DESC };
+
+/* Elements of an array can be missing */
 #define ELEM(a, i) ((a)[i] ? (a)[i] : &PL_sv_undef)
 #define COUNT(av)  ((SSize_t)(AvFILLp(av) + 1)) /* AvFILL would ask magic for the length */
+
+/* Comparisons with a string literal, so nobody has to count its characters. memEQs, memNEs and foldEQ are
+ * Perl's own. */
+#define LIT_LEN(lit)             (sizeof(lit) - 1)
+#define BEGINS(p, len, lit)      ((STRLEN)(len) >= LIT_LEN(lit) && memEQ(p, "" lit "", LIT_LEN(lit)))
+#define FOLD_EQS(p, len, lit)    ((STRLEN)(len) == LIT_LEN(lit) && foldEQ(p, "" lit "", LIT_LEN(lit)))
+#define FOLD_BEGINS(p, len, lit) ((STRLEN)(len) >= LIT_LEN(lit) && foldEQ(p, "" lit "", LIT_LEN(lit)))
 
 #define DEEPER \
   STMT_START { \
@@ -112,39 +127,61 @@ static void put(pTHX_ ctx *c, const char *p, STRLEN n) {
 #define PUT(s) put(aTHX_ c, "" s "", sizeof(s) - 1)
 
 /* Keywords in both cases, "case => 'lower'" picks the second */
-#define KW(up, lo) put(aTHX_ c, c->o->lower ? "" lo "" : "" up "", sizeof(up) - 1)
+#define KW(up, lo) put(aTHX_ c, c->opts->lower ? "" lo "" : "" up "", sizeof(up) - 1)
 
-#define LOGIC(or) \
+#define LOGIC(use_or) \
   STMT_START { \
-    if (or) KW(" OR ", " or "); \
+    if (use_or) KW(" OR ", " or "); \
     else KW(" AND ", " and "); \
   } STMT_END
 
-/* Byte and character strings can meet in one statement, which becomes a character string then */
-static const char *recode(pTHX_ ctx *c, const char *p, STRLEN *len, bool utf8) {
+/* A word from the input as a keyword: upper case, unless "case => 'lower'" leaves it the way it is */
+static void put_keyword(pTHX_ ctx *c, const char *p, STRLEN n) {
   STRLEN i;
-  SV    *tmp;
+  NEED(n);
+  for (i = 0; i < n; i++) c->buf[c->cur++] = c->opts->lower ? p[i] : toUPPER(p[i]);
+}
+
+/* The sqltrue and sqlfalse options */
+static void put_truth(pTHX_ ctx *c, bool is_true) {
+  if (is_true) put(aTHX_ c, c->opts->sqltrue, c->opts->sqltrue_len);
+  else put(aTHX_ c, c->opts->sqlfalse, c->opts->sqlfalse_len);
+}
+
+/* The same bytes with and without the UTF-8 flag. Perl's is_utf8_invariant_string takes a length of 0 for "use
+ * strlen", and our strings can be empty and are not terminated. */
+static bool is_ascii(const char *p, STRLEN len) {
+  STRLEN i;
+  for (i = 0; i < len; i++)
+    if (!UTF8_IS_INVARIANT((U8)p[i])) return FALSE;
+  return TRUE;
+}
+
+/* Byte and character strings can meet in one statement, which becomes a character string then */
+static void recode(pTHX_ ctx *c, slice *s) {
+  SV *upgraded;
 
   /* The statement so far is the same in both encodings if it is ASCII. If it is not, upgrading it would move
    * everything the callers remember positions of, so the statement is generated again as characters (finish). */
-  if (utf8) {
-    for (i = 0; i < c->cur && UTF8_IS_INVARIANT((U8)c->buf[i]); i++) ;
-    if (i < c->cur) c->restart = TRUE;
+  if (s->utf8) {
+    if (!is_ascii(c->buf, c->cur)) c->restart = TRUE;
     c->utf8 = TRUE;
-    return p;
+    return;
   }
 
-  for (i = 0; i < *len && UTF8_IS_INVARIANT((U8)p[i]); i++) ;
-  if (i == *len) return p;
-  tmp = newSVpvn_flags(p, *len, SVs_TEMP);
-  sv_utf8_upgrade_nomg(tmp);
-  *len = SvCUR(tmp);
-  return SvPVX(tmp);
+  /* The statement is characters already, and these bytes become characters too */
+  s->utf8 = TRUE;
+  if (is_ascii(s->p, s->len)) return;
+  upgraded = newSVpvn_flags(s->p, s->len, SVs_TEMP);
+  sv_utf8_upgrade_nomg(upgraded);
+  s->p   = SvPVX(upgraded);
+  s->len = SvCUR(upgraded);
 }
 
-#define RECODE(p, len, is_utf8) \
+/* Afterwards the string has the encoding of the statement */
+#define RECODE(s) \
   STMT_START { \
-    if (cBOOL(is_utf8) != c->utf8) p = recode(aTHX_ c, p, &(len), cBOOL(is_utf8)); \
+    if ((s).utf8 != c->utf8) recode(aTHX_ c, &(s)); \
   } STMT_END
 
 /* For error messages: the start of a name, on one line, so it cannot make up log entries */
@@ -161,9 +198,12 @@ static SV *show(pTHX_ const char *p, STRLEN len, bool utf8) {
   sv = newSVpvn_flags(p, len, SVs_TEMP | (utf8 ? SVf_UTF8 : 0));
   s  = SvPVX(sv);
   for (i = 0; i < len; i++)
-    if ((U8)s[i] < 0x20 || s[i] == 0x7f) s[i] = '?';
+    if (isCNTRL_A(s[i])) s[i] = '?';
   return sv;
 }
+
+/* A slice as the argument for "%" SVf */
+#define SHOW(s) SVfARG(show(aTHX_ (s)->p, (s)->len, (s)->utf8))
 
 /*
  * Input
@@ -188,7 +228,8 @@ static void check_container(SV *sv) {
       croak("Tied and magical arrays and hashes are not supported");
 }
 
-static int kind(SV *v) {
+/* SQL::Abstract::_refkind: what a value is, without asking it anything */
+static int ref_kind(SV *v) {
   SV *rv;
 
   if (SvGMAGICAL(v)) check_magic(v);
@@ -208,30 +249,52 @@ static int kind(SV *v) {
   return T_LITBIND;
 }
 
+/* An option that may be missing */
+static int option_kind(SV *v) {
+  return v ? ref_kind(v) : T_UNDEF;
+}
+
+/* The elements of an array reference, read them with ELEM */
+static SV **elems(SV *ref, SSize_t *n) {
+  AV *av = (AV *)SvRV(ref);
+  *n     = COUNT(av);
+  return AvARRAY(av);
+}
+
 /* String that becomes part of the statement. Undef is not stringified (no warning handler can run), and neither are
  * references (no overloading can run). */
-static const char *str(pTHX_ ctx *c, SV *sv, STRLEN *len, const char *what) {
+static slice string_of(pTHX_ ctx *c, SV *sv, const char *what) {
+  slice s;
+
   if (SvGMAGICAL(sv)) {
     check_magic(sv);
     if (c && SvTAINTED(sv)) c->taint = TRUE;
   }
   if (SvROK(sv)) croak("%s must be a string, not a reference", what);
   if (!SvOK(sv)) croak("%s must be a string, not undef", what);
-  return SvPV_nomg_const(sv, *len);
+  s.p    = SvPV_nomg_const(sv, s.len);
+  s.utf8 = cBOOL(SvUTF8(sv));
+  return s;
+}
+
+static slice key_slice(const HE *he) {
+  slice s;
+  s.p    = HeKEY(he);
+  s.len  = HeKLEN(he);
+  s.utf8 = cBOOL(HeUTF8(he));
+  return s;
+}
+
+static SV **fetch_key(pTHX_ HV *h, const slice *key, I32 lval) {
+  return hv_fetch(h, key->p, key->utf8 ? -(I32)key->len : (I32)key->len, lval);
 }
 
 /* Perl's idea of truth, but without asking objects */
 static bool truthy(pTHX_ SV *v) {
-  int t = kind(v);
-  return t == T_UNDEF ? FALSE : t != T_VALUE || SvROK(v) ? TRUE : cBOOL(SvTRUE_nomg(v));
-}
-
-/* ASCII strings without regard to case. Perl's foldEQ needs an interpreter in some versions and not in others. */
-static bool fold_eq(const char *a, const char *b, STRLEN n) {
-  STRLEN i;
-  for (i = 0; i < n; i++)
-    if (toLOWER(a[i]) != toLOWER(b[i])) return FALSE;
-  return TRUE;
+  int t = ref_kind(v);
+  if (t == T_UNDEF) return FALSE;
+  if (t != T_VALUE || SvROK(v)) return TRUE;
+  return cBOOL(SvTRUE_nomg(v));
 }
 
 static bool has_prefix(const HE *he, char ch) {
@@ -239,7 +302,7 @@ static bool has_prefix(const HE *he, char ch) {
 }
 
 /* A byte string and a UTF-8 string compared by character. Perl's bytes_cmp_utf8 warns about malformed UTF-8, and a
- * warning handler is Perl code, so this is our own. */
+ * warning handler is Perl code. Its macros for decoding are not in perlapi, so the two bytes are taken apart here. */
 static int mixed_cmp(const U8 *b, STRLEN bl, const U8 *u, STRLEN ul) {
   const U8 *be = b + bl, *ue = u + ul;
 
@@ -253,7 +316,8 @@ static int mixed_cmp(const U8 *b, STRLEN bl, const U8 *u, STRLEN ul) {
     }
     if (cb != cu) return cb < cu ? -1 : 1;
   }
-  return b < be ? 1 : u < ue ? -1 : 0;
+  if (b < be) return 1;
+  return u < ue ? -1 : 0;
 }
 
 /* "sort keys" compares characters, so keys with and without the UTF-8 flag cannot just be compared as bytes */
@@ -261,12 +325,12 @@ static int key_cmp(const HE *a, const HE *b) {
   STRLEN la = HeKLEN(a), lb = HeKLEN(b);
   int    r;
 
-  if (!HeKUTF8(a) == !HeKUTF8(b)) {
+  if (!HeUTF8(a) == !HeUTF8(b)) {
     r = memcmp(HeKEY(a), HeKEY(b), la < lb ? la : lb);
     return r ? r : (la > lb) - (la < lb);
   }
-  return HeKUTF8(a) ? -mixed_cmp((const U8 *)HeKEY(b), lb, (const U8 *)HeKEY(a), la)
-                    : mixed_cmp((const U8 *)HeKEY(a), la, (const U8 *)HeKEY(b), lb);
+  if (HeUTF8(a)) return -mixed_cmp((const U8 *)HeKEY(b), lb, (const U8 *)HeKEY(a), la);
+  return mixed_cmp((const U8 *)HeKEY(a), la, (const U8 *)HeKEY(b), lb);
 }
 
 static int key_cmp_qsort(const void *a, const void *b) {
@@ -318,16 +382,17 @@ static void push_copy(pTHX_ ctx *c, SV *v) {
 
 /* SQL::Abstract::_bindtype */
 static void push_value(pTHX_ ctx *c, SV *v) {
-  AV *pair;
+  const slice *col = c->col;
+  AV          *pair;
 
-  if (!c->o->columns) {
+  if (!c->opts->columns) {
     push_copy(aTHX_ c, v);
     return;
   }
   if (SvGMAGICAL(v)) check_magic(v);
   pair = newAV();
   push_bind(aTHX_ c, sv_2mortal(newRV_noinc((SV *)pair)));
-  av_push(pair, c->col ? newSVpvn_flags(c->col, c->collen, c->colutf8 ? SVf_UTF8 : 0) : newSV(0));
+  av_push(pair, col ? newSVpvn_flags(col->p, col->len, col->utf8 ? SVf_UTF8 : 0) : newSV(0));
   av_push(pair, newSVsv(v));
 }
 
@@ -347,14 +412,14 @@ static void push_json(pTHX_ ctx *c, SV *v) {
   (void)hv_stores(h, "json", newSVsv(v));
 }
 
-static void json(pTHX_ ctx *c, SV *v) {
+static void json_placeholder(pTHX_ ctx *c, SV *v) {
   push_json(aTHX_ c, v);
   PUT("?");
 }
 
 /* SQL::Abstract::_assert_bindval_matches_bindtype */
 static void check_pair(pTHX_ SV *v) {
-  if (kind(v) != T_ARRAY || COUNT((AV *)SvRV(v)) != 2)
+  if (ref_kind(v) != T_ARRAY || COUNT((AV *)SvRV(v)) != 2)
     croak("bindtype 'columns' selected, you need to pass: [column_name => bind_value]");
 }
 
@@ -364,12 +429,11 @@ static void check_pair(pTHX_ SV *v) {
 
 /* \'sql' */
 static void literal(pTHX_ ctx *c, SV *sv) {
-  STRLEN      len;
-  const char *p = str(aTHX_ c, sv, &len, "Literal SQL");
+  slice s = string_of(aTHX_ c, sv, "Literal SQL");
 
-  if (!len) croak("Literal SQL must not be empty");
-  RECODE(p, len, SvUTF8(sv));
-  put(aTHX_ c, p, len);
+  if (!s.len) croak("Literal SQL must not be empty");
+  RECODE(s);
+  put(aTHX_ c, s.p, s.len);
 }
 
 /* The bind values of \[$sql, @bind]. SQL::Abstract::Pg takes them as they are in some places (raw). */
@@ -378,37 +442,44 @@ static void literal_values(pTHX_ ctx *c, AV *av, bool raw) {
   SV    **a = AvARRAY(av);
 
   for (i = 1; i < n; i++) {
-    if (c->o->columns && !raw) check_pair(aTHX_ ELEM(a, i));
+    if (c->opts->columns && !raw) check_pair(aTHX_ ELEM(a, i));
     push_copy(aTHX_ c, ELEM(a, i));
   }
 }
 
 /* \[$sql, @bind] */
-static void literal_binds(pTHX_ ctx *c, AV *av, bool raw) {
+static void literal_binds(pTHX_ ctx *c, SV *ref, bool raw) {
+  AV *av = (AV *)SvRV(SvRV(ref));
+
   if (COUNT(av) < 1) croak("Literal SQL with bind values must be in the form \\[$sql, @bind]");
   literal(aTHX_ c, ELEM(AvARRAY(av), 0));
   literal_values(aTHX_ c, av, raw);
 }
 
 /* SQL::Abstract::_assert_pass_injection_guard with the default guard: no ";" and no line that starts with "go " */
-static void guard(pTHX_ const char *p, STRLEN len, bool utf8) {
-  const char *e = p + len, *s = p, *l;
-  bool        bad = cBOOL(memchr(p, ';', len));
+static void guard(pTHX_ const slice *s) {
+  const char *end = s->p + s->len, *line = s->p, *word;
+  bool        bad = cBOOL(memchr(s->p, ';', s->len));
 
-  while (!bad && s < e) {
-    for (l = s; l < e && isSPACE(*l); l++) ;
-    if (e - l >= 3 && (l[0] == 'g' || l[0] == 'G') && (l[1] == 'o' || l[1] == 'O') && isSPACE(l[2])) bad = TRUE;
-    else if ((s = (const char *)memchr(s, '\n', e - s))) s++;
-    else break;
+  while (!bad && line < end) {
+    word = line;
+    while (word < end && isSPACE(*word)) word++;
+    if (end - word >= 3 && foldEQ(word, "go", 2) && isSPACE(word[2])) bad = TRUE;
+    else {
+      line = (const char *)memchr(line, '\n', end - line);
+      if (!line) break;
+      line++;
+    }
   }
   if (bad)
     croak("Possible SQL injection attempt '%" SVf "', use literal SQL (\\'...' or \\['...']) if this is intended",
-      SVfARG(show(aTHX_ p, len, utf8)));
+      SHOW(s));
 }
 
-static void quote_part(pTHX_ ctx *c, const char *p, const char *e) {
-  const sqlaxs_opts *o   = c->o;
-  STRLEN             n   = e - p, m;
+/* One part of a name in quotes, with the quote and escape characters in it escaped */
+static void quote_part(pTHX_ ctx *c, const char *p, const char *end) {
+  const sqlaxs_opts *o   = c->opts;
+  STRLEN             n   = end - p, special;
   const char        *run = p;
 
   if (n == 1 && *p == '*') {
@@ -417,84 +488,91 @@ static void quote_part(pTHX_ ctx *c, const char *p, const char *e) {
   }
 
   /* Nothing to escape, which is almost always the case */
-  if (o->simple && !memchr(p, o->qr[0], n)) {
-    NEED(n + o->qll + 1);
-    Copy(o->ql, c->buf + c->cur, o->qll, char);
-    c->cur += o->qll;
+  if (o->simple && !memchr(p, o->quote_right[0], n)) {
+    NEED(n + o->quote_left_len + 1);
+    Copy(o->quote_left, c->buf + c->cur, o->quote_left_len, char);
+    c->cur += o->quote_left_len;
     Copy(p, c->buf + c->cur, n, char);
     c->cur += n;
-    c->buf[c->cur++] = o->qr[0];
+    c->buf[c->cur++] = o->quote_right[0];
     return;
   }
 
-  put(aTHX_ c, o->ql, o->qll);
-  while (p < e) {
-    n = e - p;
-    m = n >= o->escl && memEQ(p, o->esc, o->escl) ? o->escl : n >= o->qrl && memEQ(p, o->qr, o->qrl) ? o->qrl : 0;
-    if (!m) {
+  put(aTHX_ c, o->quote_left, o->quote_left_len);
+  while (p < end) {
+    n = end - p;
+    if (n >= o->escape_len && memEQ(p, o->escape, o->escape_len)) special = o->escape_len;
+    else if (n >= o->quote_right_len && memEQ(p, o->quote_right, o->quote_right_len)) special = o->quote_right_len;
+    else {
       p++;
       continue;
     }
     put(aTHX_ c, run, p - run);
-    put(aTHX_ c, o->esc, o->escl);
+    put(aTHX_ c, o->escape, o->escape_len);
     run = p;
-    p += m;
+    p += special;
   }
-  put(aTHX_ c, run, e - run);
-  put(aTHX_ c, o->qr, o->qrl);
+  put(aTHX_ c, run, end - run);
+  put(aTHX_ c, o->quote_right, o->quote_right_len);
 }
 
 /* SQL::Abstract::_quote and _expand_ident: split on name_sep, "*" stays bare, quote and escape characters are
  * escaped, and without quote_char the injection guard applies. Stricter than the original: no empty names, no empty
  * parts and no NUL bytes. */
-static void ident(pTHX_ ctx *c, const char *p, STRLEN len, bool utf8) {
-  const sqlaxs_opts *o    = c->o;
-  const char        *sep  = o->sep, *e, *s, *part;
-  STRLEN             sepl = o->sepl;
+static void ident(pTHX_ ctx *c, const slice *name) {
+  const sqlaxs_opts *o       = c->opts;
+  const char        *sep     = o->name_sep, *end, *part, *found;
+  STRLEN             sep_len = o->name_sep_len;
+  bool               quote   = cBOOL(o->quote_left_len);
+  slice              s       = *name, piece;
 
-  if (!len) croak("Identifiers must not be empty");
-  if (memchr(p, '\0', len)) croak("Identifiers must not contain NUL bytes");
-  RECODE(p, len, utf8);
-  e = p + len;
+  if (!s.len) croak("Identifiers must not be empty");
+  if (memchr(s.p, '\0', s.len)) croak("Identifiers must not contain NUL bytes");
+  RECODE(s);
+  end = s.p + s.len;
 
   /* SQL::Abstract splits on "." if there is no name_sep. Only an empty one keeps quoted names in one piece. */
-  if (!sepl && !(o->qll && o->whole_names)) {
-    sep  = ".";
-    sepl = 1;
+  if (!sep_len && !(quote && o->whole_names)) {
+    sep     = ".";
+    sep_len = 1;
   }
 
-  for (part = p;; part = s + sepl) {
-    s = !sepl ? NULL : sepl == 1 ? (const char *)memchr(part, sep[0], e - part) : ninstr(part, e, sep, sep + sepl);
-    if ((s ? s : e) == part)
-      croak("Identifier \"%" SVf "\" has an empty part", SVfARG(show(aTHX_ p, len, c->utf8)));
-    if (o->qll) quote_part(aTHX_ c, part, s ? s : e);
-    else guard(aTHX_ part, (s ? s : e) - part, c->utf8);
-    if (!s) break;
-    if (o->qll) put(aTHX_ c, sep, sepl);
+  for (part = s.p;; part = found + sep_len) {
+    found = NULL;
+    if (sep_len == 1) found = (const char *)memchr(part, sep[0], end - part);
+    else if (sep_len) found = ninstr(part, end, sep, sep + sep_len);
+
+    piece.p    = part;
+    piece.len  = (found ? found : end) - part;
+    piece.utf8 = s.utf8;
+    if (!piece.len) croak("Identifier \"%" SVf "\" has an empty part", SHOW(&s));
+    if (quote) quote_part(aTHX_ c, piece.p, piece.p + piece.len);
+    else guard(aTHX_ &piece);
+    if (!found) break;
+    if (quote) put(aTHX_ c, sep, sep_len);
   }
-  if (!o->qll) put(aTHX_ c, p, len);
+  if (!quote) put(aTHX_ c, s.p, s.len);
 }
 
 /* A column that is checked like every other, for a condition that turns out not to need its name */
-static void check_ident(pTHX_ ctx *c, const char *p, STRLEN len, bool utf8) {
+static void check_ident(pTHX_ ctx *c, const slice *name) {
   STRLEN mark = c->cur;
-  bool   was_utf8 = c->utf8, restart = c->restart;
+  bool   utf8 = c->utf8, restart = c->restart;
 
-  ident(aTHX_ c, p, len, utf8);
+  ident(aTHX_ c, name);
   c->cur     = mark;
-  c->utf8    = was_utf8;
+  c->utf8    = utf8;
   c->restart = restart;
 }
 
 static void ident_sv(pTHX_ ctx *c, SV *v, const char *what) {
-  STRLEN      len;
-  const char *p = str(aTHX_ c, v, &len, what);
-  ident(aTHX_ c, p, len, cBOOL(SvUTF8(v)));
+  slice s = string_of(aTHX_ c, v, what);
+  ident(aTHX_ c, &s);
 }
 
 /* What SQL::Abstract::_quote accepts: a name, or a reference to literal SQL */
-static void name(pTHX_ ctx *c, SV *v, const char *what) {
-  int t = kind(v);
+static void name_or_literal(pTHX_ ctx *c, SV *v, const char *what) {
+  int t = ref_kind(v);
   if (t == T_LIT) literal(aTHX_ c, SvRV(v));
   else if (t == T_VALUE && !SvROK(v)) ident_sv(aTHX_ c, v, what);
   else croak("%s must be a string or a reference to literal SQL", what);
@@ -504,125 +582,149 @@ static void name(pTHX_ ctx *c, SV *v, const char *what) {
  * Operators
  */
 
-/* SQL::Abstract::_normalize_op: lower case, no leading "-", whitespace becomes "_". Stricter than the original:
- * printable ASCII only, and no trailing digits, which SQL::Abstract strips with a deprecation warning. */
-static STRLEN normalize(pTHX_ const char *p, STRLEN len, bool utf8, char *op) {
-  STRLEN i = len > 1 && p[0] == '-' ? 1 : 0, n = 0;
+/* SQL::Abstract::_normalize_op: lower case, no leading "-", whitespace becomes "_". The result is in buf, which has
+ * room for MAX_OP bytes. Stricter than the original: printable ASCII only, and no trailing digits, which
+ * SQL::Abstract strips with a deprecation warning. */
+static slice normalize(pTHX_ const slice *key, char *buf) {
+  STRLEN i = key->len > 1 && key->p[0] == '-' ? 1 : 0, n = 0;
   bool   space = FALSE;
+  slice  op;
 
-  if (len - i > MAX_OP)
-    croak("Operator \"%" SVf "...\" is too long", SVfARG(show(aTHX_ p, 20, FALSE)));
-  for (; i < len; i++) {
-    U8 ch = (U8)p[i];
-    if (ch < 0x20 || ch > 0x7e)
-      croak("Operator \"%" SVf "\" contains unsupported characters", SVfARG(show(aTHX_ p, len, utf8)));
+  if (key->len - i > MAX_OP)
+    croak("Operator \"%" SVf "...\" is too long", SVfARG(show(aTHX_ key->p, 20, FALSE)));
+  for (; i < key->len; i++) {
+    U8 ch = (U8)key->p[i];
+    if (!isPRINT_A(ch)) croak("Operator \"%" SVf "\" contains unsupported characters", SHOW(key));
     if (ch == ' ') {
-      if (!space) op[n++] = '_';
+      if (!space) buf[n++] = '_';
       space = TRUE;
       continue;
     }
-    space   = FALSE;
-    op[n++] = toLOWER(ch);
+    space    = FALSE;
+    buf[n++] = toLOWER(ch);
   }
   if (!n) croak("Operators must not be empty");
-  if (isDIGIT(op[n - 1]))
-    croak("Operator \"%" SVf "\" must not end with a digit", SVfARG(show(aTHX_ p, len, utf8)));
-  if (memchr(op, ';', n)) guard(aTHX_ p, len, utf8);
-  return n;
+  if (isDIGIT(buf[n - 1])) croak("Operator \"%" SVf "\" must not end with a digit", SHOW(key));
+  if (memchr(buf, ';', n)) guard(aTHX_ key);
+
+  op.p    = buf;
+  op.len  = n;
+  op.utf8 = FALSE;
+  return op;
 }
 
-static int op_kind(const char *op, STRLEN n) {
+/* What a normalized operator is */
+static int op_kind(const slice *op) {
   static const struct {
     const char *name;
     U8          len, kind;
   } ops[] = {
-    {"in", 2, K_IN},
-    {"not_in", 6, K_NOT_IN},
-    {"between", 7, K_BETWEEN},
-    {"not_between", 11, K_NOT_BETWEEN},
-    {"and", 3, K_AND},
-    {"or", 2, K_OR},
-    {"is", 2, K_IS},
-    {"is_not", 6, K_IS_NOT},
-    {"ident", 5, K_IDENT},
-    {"value", 5, K_VALUE},
-    {"json", 4, K_JSON},
-    {"not", 3, K_NOT},
-    {"nest", 4, K_NEST},
-    {"bool", 4, K_BOOL},
-    {"func", 4, K_FUNC},
-    {"bind", 4, K_BIND},
-    {"op", 2, K_NODE},
-    {"row", 3, K_NODE},
-    {"list", 4, K_NODE},
-    {"values", 6, K_NODE},
-    {"literal", 7, K_NODE},
-    {"keyword", 7, K_NODE},
-    {"select", 6, K_NODE},
-    {"insert", 6, K_NODE},
-    {"update", 6, K_NODE},
-    {"delete", 6, K_NODE},
-    {"asc", 3, K_RENDER},
-    {"desc", 4, K_RENDER},
-    {"is_null", 7, K_RENDER},
-    {"is_not_null", 11, K_RENDER},
-    {",", 1, K_RENDER}
+    {STR_WITH_LEN("in"), K_IN},
+    {STR_WITH_LEN("not_in"), K_NOT_IN},
+    {STR_WITH_LEN("between"), K_BETWEEN},
+    {STR_WITH_LEN("not_between"), K_NOT_BETWEEN},
+    {STR_WITH_LEN("and"), K_AND},
+    {STR_WITH_LEN("or"), K_OR},
+    {STR_WITH_LEN("is"), K_IS},
+    {STR_WITH_LEN("is_not"), K_IS_NOT},
+    {STR_WITH_LEN("ident"), K_IDENT},
+    {STR_WITH_LEN("value"), K_VALUE},
+    {STR_WITH_LEN("json"), K_JSON},
+    {STR_WITH_LEN("not"), K_NOT},
+    {STR_WITH_LEN("nest"), K_NEST},
+    {STR_WITH_LEN("bool"), K_BOOL},
+    {STR_WITH_LEN("func"), K_FUNC},
+    {STR_WITH_LEN("bind"), K_BIND},
+    {STR_WITH_LEN("op"), K_NODE},
+    {STR_WITH_LEN("row"), K_NODE},
+    {STR_WITH_LEN("list"), K_NODE},
+    {STR_WITH_LEN("values"), K_NODE},
+    {STR_WITH_LEN("literal"), K_NODE},
+    {STR_WITH_LEN("keyword"), K_NODE},
+    {STR_WITH_LEN("select"), K_NODE},
+    {STR_WITH_LEN("insert"), K_NODE},
+    {STR_WITH_LEN("update"), K_NODE},
+    {STR_WITH_LEN("delete"), K_NODE},
+    {STR_WITH_LEN("asc"), K_RENDER},
+    {STR_WITH_LEN("desc"), K_RENDER},
+    {STR_WITH_LEN("is_null"), K_RENDER},
+    {STR_WITH_LEN("is_not_null"), K_RENDER},
+    {STR_WITH_LEN(","), K_RENDER}
   };
   unsigned i;
 
   /* Most operators are symbols */
-  if (!isLOWER(op[0]) && op[0] != ',') return K_GENERIC;
-  for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
-    if (ops[i].len == n && memEQ(ops[i].name, op, n)) return ops[i].kind;
+  if (!isLOWER(op->p[0]) && op->p[0] != ',') return K_GENERIC;
+  for (i = 0; i < C_ARRAY_LENGTH(ops); i++)
+    if (ops[i].len == op->len && memEQ(ops[i].name, op->p, op->len)) return ops[i].kind;
   return K_GENERIC;
 }
 
-/* " OP ", the way SQL::Abstract::_render_op_multop turns the name into a keyword */
-static STRLEN render_op(char *d, const char *op, STRLEN n, bool lower) {
+/* " OP ", the way SQL::Abstract::_render_op_multop turns the name into a keyword. Returns the number of bytes. */
+static STRLEN render_op(char *d, const slice *op, bool lower) {
   STRLEN i;
+
   *d++ = ' ';
-  for (i = 0; i < n; i++) *d++ = op[i] == '_' ? ' ' : lower ? op[i] : toUPPER(op[i]);
+  for (i = 0; i < op->len; i++) {
+    char ch = op->p[i];
+    if (ch == '_') ch = ' ';
+    else if (!lower) ch = toUPPER(ch);
+    *d++ = ch;
+  }
   *d = ' ';
-  return n + 2;
+  return op->len + 2;
 }
 
 /* SQL::Abstract::_dwim_op_to_is: does the operator mean IS NULL (1) or IS NOT NULL (0) when its value is undef, or
  * neither (-1) */
-static int dwim(const sqlaxs_opts *o, const char *op, STRLEN n) {
-  bool not = FALSE;
+static int op_to_is(pTHX_ const sqlaxs_opts *o, const slice *normalized) {
+  const char *op     = normalized->p;
+  STRLEN      n      = normalized->len;
+  bool        negate = FALSE;
 
-  if (n == 3 && memEQ(op, "not", 3)) return 0;
-  if ((n == 1 && op[0] == '=') || (n == o->cmp_rawl && fold_eq(op, o->cmp_raw, n))) return 1;
-  if (n == 2 && (memEQ(op, "!=", 2) || memEQ(op, "<>", 2))) return 0;
-  if (n > 3 && memEQ(op, "is_", 3)) op += 3, n -= 3;
-  if (n > 4 && memEQ(op, "not_", 4)) op += 4, n -= 4, not = TRUE;
-  if ((n == 4 && memEQ(op, "like", 4)) || (n == 5 && memEQ(op, "rlike", 5))) return !not;
+  if (memEQs(op, n, "not")) return 0;
+  if (memEQs(op, n, "=") || (n == o->cmp_raw_len && foldEQ(op, o->cmp_raw, n))) return 1;
+  if (memEQs(op, n, "!=") || memEQs(op, n, "<>")) return 0;
+  if (BEGINS(op, n, "is_")) {
+    op += LIT_LEN("is_");
+    n -= LIT_LEN("is_");
+  }
+  if (BEGINS(op, n, "not_")) {
+    op += LIT_LEN("not_");
+    n -= LIT_LEN("not_");
+    negate = TRUE;
+  }
+  if (memEQs(op, n, "like") || memEQs(op, n, "rlike")) return !negate;
   return -1;
 }
 
+/* undef, or {-value => undef} */
 static bool is_undef_value(pTHX_ SV *v) {
   SV **value;
-  int  t = kind(v);
+  int  t = ref_kind(v);
+
   if (t != T_HASH) return t == T_UNDEF;
   value = hv_fetchs((HV *)SvRV(v), "-value", 0);
-  return value && kind(*value) == T_UNDEF;
+  return value && ref_kind(*value) == T_UNDEF;
 }
 
-/* A leading "-and" or "-or" picks the logic for a list of values: 0 for none, 1 for AND, 2 for OR */
-static int logic_prefix(SV **a, SSize_t n) {
+/* A leading "-and" or "-or" picks the logic for a list of values */
+static int logic_prefix(pTHX_ SV **a, SSize_t n) {
   SV         *first;
   const char *p;
   STRLEN      len;
 
-  if (n < 1 || !(first = a[0]) || kind(first) != T_VALUE || SvROK(first) || !SvPOKp(first)) return 0;
+  if (n < 1) return LOGIC_NONE;
+  first = a[0];
+  if (!first || ref_kind(first) != T_VALUE || SvROK(first) || !SvPOKp(first)) return LOGIC_NONE;
   p   = SvPVX_const(first);
   len = SvCUR(first);
 
   /* The original matches with "$", which allows a newline at the end */
   if (len && p[len - 1] == '\n') len--;
-  if (len == 4 && fold_eq(p, "-and", 4)) return 1;
-  if (len == 3 && fold_eq(p, "-or", 3)) return 2;
-  return 0;
+  if (FOLD_EQS(p, len, "-and")) return LOGIC_AND;
+  if (FOLD_EQS(p, len, "-or")) return LOGIC_OR;
+  return LOGIC_NONE;
 }
 
 /*
@@ -630,9 +732,9 @@ static int logic_prefix(SV **a, SSize_t n) {
  */
 
 static int  expr(pTHX_ ctx *c, SV *e);
-static int  pair_op(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, SV *v);
-static void pair_ident(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, SV *v);
-static void triple(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, const char *rop, STRLEN rl, bool ru, SV *vv);
+static int  pair_op(pTHX_ ctx *c, const slice *key, SV *value);
+static void pair_ident(pTHX_ ctx *c, const slice *col, SV *value);
+static void triple(pTHX_ ctx *c, const slice *col, const slice *op_key, SV *value);
 
 /* An expression in a place where SQL::Abstract would silently drop an empty one and generate broken SQL */
 static void operand(pTHX_ ctx *c, SV *v) {
@@ -647,27 +749,53 @@ static void operand_whole(pTHX_ ctx *c, SV *v) {
   c->whole = whole;
 }
 
-/* "$column IS NULL" */
-static void null(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, int is, const char *op, STRLEN n) {
-  if (is < 0) croak("Unexpected operator '%" SVf "' with undef operand", SVfARG(show(aTHX_ op, n, FALSE)));
-  ident(aTHX_ c, k, kl, ku);
+/* "$column IS NULL" or "$column IS NOT NULL", for an operator that can mean one of them */
+static void cond_null(pTHX_ ctx *c, const slice *col, int is, const slice *op) {
+  if (is < 0) croak("Unexpected operator '%" SVf "' with undef operand", SHOW(op));
+  ident(aTHX_ c, col);
   if (is) KW(" IS NULL", " is null");
   else KW(" IS NOT NULL", " is not null");
 }
 
-/* NAME(arg, ...), SQL::Abstract::_expand_func and _render_func */
-static void func(pTHX_ ctx *c, const char *name, STRLEN nl, SV **args, SSize_t n) {
-  STRLEN  i;
-  SSize_t a;
+/* The same for "$column => undef", which is a comparison with the cmp option */
+static void cond_null_cmp(pTHX_ ctx *c, const slice *col) {
+  slice cmp;
+  cmp.p    = c->opts->cmp_raw;
+  cmp.len  = c->opts->cmp_raw_len;
+  cmp.utf8 = FALSE;
+  cond_null(aTHX_ c, col, c->opts->cmp_null, &cmp);
+}
 
-  NEED(nl + 1);
-  for (i = 0; i < nl; i++) c->buf[c->cur++] = c->o->lower ? name[i] : toUPPER(name[i]);
-  c->buf[c->cur++] = '(';
-  for (a = 0; a < n; a++) {
-    if (a) PUT(", ");
-    operand(aTHX_ c, ELEM(args, a));
+/* NAME(arg, ...), SQL::Abstract::_expand_func and _render_func */
+static void function_call(pTHX_ ctx *c, const slice *name, SV **args, SSize_t n) {
+  SSize_t i;
+
+  put_keyword(aTHX_ c, name->p, name->len);
+  PUT("(");
+  for (i = 0; i < n; i++) {
+    if (i) PUT(", ");
+    operand(aTHX_ c, ELEM(args, i));
   }
   PUT(")");
+}
+
+/* Where each of the n parentheses that open [start, end) is closed, NULL for those that are not */
+static void match_parens(const char *start, const char *end, const char **closed, STRLEN n) {
+  STRLEN      depth = 0, low = n;
+  const char *p;
+
+  Zero(closed, n, const char *);
+  for (p = start; p < end; p++) {
+    if (*p == '\\') p++;
+    else if (*p == '(') depth++;
+    else if (*p == ')') {
+      depth--;
+      if (depth >= low) continue;
+      low         = depth;
+      closed[low] = p;
+      if (!low) break;
+    }
+  }
 }
 
 /* SQL::Abstract::_open_outer_paren, including what Text::Balanced does there: parentheses around the whole string
@@ -675,64 +803,62 @@ static void func(pTHX_ ctx *c, const char *name, STRLEN nl, SV **args, SSize_t n
  * every pair. Here one pass remembers where each of the opening ones at the start is closed, which is the same,
  * because nothing but more of them and whitespace comes before the next. */
 static void open_paren(pTHX_ ctx *c, SV *sv) {
-  STRLEN       len, n = 0, k, depth = 0, low;
-  const char  *s = str(aTHX_ c, sv, &len, "Literal SQL"), *e, *a, *b, *q, *inner = NULL;
+  slice        s = string_of(aTHX_ c, sv, "Literal SQL");
+  const char  *start, *end, *a, *b, *p, *first_close = NULL;
   const char  *small[SMALL_OPEN], **closed = small;
+  STRLEN       level, opening = 0;
 
-  RECODE(s, len, SvUTF8(sv));
-  e = s + len;
-  for (k = 0;; k++) {
-    for (a = s; a < e && isSPACE(*a); a++) ;
-    for (b = e; b > a && isSPACE(b[-1]); b--) ;
+  RECODE(s);
+  start = s.p;
+  end   = s.p + s.len;
+  for (level = 0;; level++) {
+    a = start;
+    while (a < end && isSPACE(*a)) a++;
+    b = end;
+    while (b > a && isSPACE(b[-1])) b--;
     if (b - a < 2 || *a != '(' || b[-1] != ')') break;
 
     /* The first closing one inside is the same for every pair, and without one there is nothing to check */
-    if (!k && (inner = (const char *)memchr(a + 1, ')', b - a - 2))) {
-      for (q = a; q < inner && (*q == '(' || isSPACE(*q)); q++)
-        if (*q == '(') n++;
-      if (n > SMALL_OPEN) closed = (const char **)SvPVX(sv_2mortal(newSV(n * sizeof(char *))));
-      Zero(closed, n, const char *);
-      for (q = a, low = n; q < b; q++) {
-        if (*q == '\\') q++;
-        else if (*q == '(') depth++;
-        else if (*q == ')' && --depth < low) {
-          closed[low = depth] = q;
-          if (!depth) break;
-        }
+    if (!level) {
+      first_close = (const char *)memchr(a + 1, ')', b - a - 2);
+      if (first_close) {
+        for (p = a; p < first_close && (*p == '(' || isSPACE(*p)); p++)
+          if (*p == '(') opening++;
+        if (opening > SMALL_OPEN) closed = (const char **)SvPVX(sv_2mortal(newSV(opening * sizeof(char *))));
+        match_parens(a, b, closed, opening);
       }
     }
-    if (inner && inner < b - 1 && closed[k] != b - 1) break;
-    s = a + 1;
-    e = b - 1;
+    if (first_close && first_close < b - 1 && closed[level] != b - 1) break;
+    start = a + 1;
+    end   = b - 1;
   }
-  if (s == e) croak("Literal SQL must not be empty");
-  put(aTHX_ c, s, e - s);
+  if (start == end) croak("Literal SQL must not be empty");
+  put(aTHX_ c, start, end - start);
 }
 
 /* SQL::Abstract::_expand_in and _render_op_in */
-static void in(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, bool not, SV *vv) {
-  int     t = kind(vv);
-  SV    **a = &vv;
-  SSize_t n = 1, i;
+static void cond_in(pTHX_ ctx *c, const slice *col, bool negate, SV *value) {
+  const char *not_prefix = negate ? "NOT " : "";
+  int         t = ref_kind(value);
+  SV        **a = &value;
+  SSize_t     n = 1, i;
 
-  if (t == T_UNDEF) croak("Argument passed to the '%sIN' operator can not be undefined", not ? "NOT " : "");
+  if (t == T_UNDEF) croak("Argument passed to the '%sIN' operator can not be undefined", not_prefix);
   if (t == T_ARRAY) {
-    a = AvARRAY((AV *)SvRV(vv));
-    n = COUNT((AV *)SvRV(vv));
+    a = elems(value, &n);
     if (!n) {
-      check_ident(aTHX_ c, k, kl, ku);
-      if (not) put(aTHX_ c, c->o->sqltrue, c->o->truel);
-      else put(aTHX_ c, c->o->sqlfalse, c->o->falsel);
+      check_ident(aTHX_ c, col);
+      put_truth(aTHX_ c, negate);
       return;
     }
   }
 
-  ident(aTHX_ c, k, kl, ku);
-  if (not) KW(" NOT IN ( ", " not in ( ");
+  ident(aTHX_ c, col);
+  if (negate) KW(" NOT IN ( ", " not in ( ");
   else KW(" IN ( ", " in ( ");
-  if (t == T_LIT) open_paren(aTHX_ c, SvRV(vv));
+  if (t == T_LIT) open_paren(aTHX_ c, SvRV(value));
   else if (t == T_LITBIND) {
-    AV *av = (AV *)SvRV(SvRV(vv));
+    AV *av = (AV *)SvRV(SvRV(value));
     if (COUNT(av) < 1) croak("Literal SQL with bind values must be in the form \\[$sql, @bind]");
     open_paren(aTHX_ c, ELEM(AvARRAY(av), 0));
     literal_values(aTHX_ c, av, FALSE);
@@ -740,7 +866,7 @@ static void in(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, bool not, SV *vv
   else
     for (i = 0; i < n; i++) {
       SV *el = ELEM(a, i);
-      if (kind(el) == T_UNDEF) croak("Undef is not supported in lists for the '%sIN' operator", not ? "NOT " : "");
+      if (ref_kind(el) == T_UNDEF) croak("Undef is not supported in lists for the '%sIN' operator", not_prefix);
       if (i) PUT(", ");
       operand(aTHX_ c, el);
     }
@@ -748,26 +874,28 @@ static void in(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, bool not, SV *vv
 }
 
 /* SQL::Abstract::_expand_between and _render_op_between */
-static void between(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, bool not, SV *vv) {
-  int     t = kind(vv);
-  SV    **a = &vv;
+static void cond_between(pTHX_ ctx *c, const slice *col, bool negate, SV *value) {
+  int     t = ref_kind(value);
+  SV    **a = &value;
   SSize_t n = 1;
+  bool    is_literal, is_range;
 
   if (t == T_ARRAY) {
-    a = AvARRAY((AV *)SvRV(vv));
-    n = COUNT((AV *)SvRV(vv));
-    if (n) t = kind(ELEM(a, 0));
+    a = elems(value, &n);
+    if (n) t = ref_kind(ELEM(a, 0));
   }
-  if (!(n == 1 && (t == T_LIT || t == T_LITBIND)) && !(n == 2 && t != T_UNDEF && kind(ELEM(a, 1)) != T_UNDEF))
+  is_literal = n == 1 && (t == T_LIT || t == T_LITBIND);
+  is_range   = n == 2 && t != T_UNDEF && ref_kind(ELEM(a, 1)) != T_UNDEF;
+  if (!is_literal && !is_range)
     croak("Operator '%sBETWEEN' requires either an arrayref with two defined values or expressions, or a single"
-          " literal scalarref/arrayref-ref", not ? "NOT " : "");
+          " literal scalarref/arrayref-ref", negate ? "NOT " : "");
 
   PUT("( ");
-  ident(aTHX_ c, k, kl, ku);
-  if (not) KW(" NOT BETWEEN ", " not between ");
+  ident(aTHX_ c, col);
+  if (negate) KW(" NOT BETWEEN ", " not between ");
   else KW(" BETWEEN ", " between ");
   operand_whole(aTHX_ c, ELEM(a, 0));
-  if (n == 2) {
+  if (is_range) {
     KW(" AND ", " and ");
     operand_whole(aTHX_ c, ELEM(a, 1));
   }
@@ -775,208 +903,221 @@ static void between(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, bool not, S
 }
 
 /* "$column => [@values]" and "$column => {$op => [@values]}" are one condition per value, SQL::Abstract gets there
- * with _expand_op_andor and a column */
-static void spread(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, const char *rop, STRLEN rl, bool ru, SV **a,
-  SSize_t n, bool or) {
+ * with _expand_op_andor and a column. Without an operator the values are conditions for the column themselves. */
+static void spread(pTHX_ ctx *c, const slice *col, const slice *op_key, SV **a, SSize_t n, bool use_or) {
   SSize_t i;
 
   if (n > 1) PUT("( ");
   for (i = 0; i < n; i++) {
-    if (i) LOGIC(or);
-    if (rop) triple(aTHX_ c, k, kl, ku, rop, rl, ru, ELEM(a, i));
-    else pair_ident(aTHX_ c, k, kl, ku, ELEM(a, i));
+    if (i) LOGIC(use_or);
+    if (op_key) triple(aTHX_ c, col, op_key, ELEM(a, i));
+    else pair_ident(aTHX_ c, col, ELEM(a, i));
   }
   if (n > 1) PUT(" )");
 }
 
 /* The same for "$column => {$op => $value, ...}" */
-static void spread_hash(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, HV *h, bool or) {
-  HE *small[SMALL_KEYS], **he;
-  I32 n, i;
+static void spread_hash(pTHX_ ctx *c, const slice *col, HV *h, bool use_or) {
+  HE   *small[SMALL_KEYS], **he;
+  I32   n, i;
+  slice op_key;
 
   he = sorted(aTHX_ h, small, &n);
-  if (!n) croak("Column \"%" SVf "\" has an empty hash for a condition", SVfARG(show(aTHX_ k, kl, ku)));
+  if (!n) croak("Column \"%" SVf "\" has an empty hash for a condition", SHOW(col));
   if (n > 1) PUT("( ");
   for (i = 0; i < n; i++) {
-    if (i) LOGIC(or);
-    triple(aTHX_ c, k, kl, ku, HeKEY(he[i]), HeKLEN(he[i]), cBOOL(HeKUTF8(he[i])), HeVAL(he[i]));
+    if (i) LOGIC(use_or);
+    op_key = key_slice(he[i]);
+    triple(aTHX_ c, col, &op_key, HeVAL(he[i]));
   }
   if (n > 1) PUT(" )");
 }
 
+/* "$column $op $value" for an operator that is nothing special */
+static void triple_generic(pTHX_ ctx *c, const slice *col, const slice *op_key, const slice *op, SV *value) {
+  const sqlaxs_opts *o = c->opts;
+
+  if (ref_kind(value) == T_ARRAY) {
+    SSize_t n;
+    SV    **a      = elems(value, &n);
+    int     prefix = logic_prefix(aTHX_ a, n), is;
+
+    if (prefix) {
+      a++;
+      n--;
+    }
+    if (n) {
+      spread(aTHX_ c, col, op_key, a, n, prefix != LOGIC_AND);
+      return;
+    }
+    is = op_to_is(aTHX_ o, op);
+    if (is < 0)
+      croak("Operator '%" SVf "' applied on an empty array (field '%" SVf "')", SHOW(op), SHOW(col));
+    check_ident(aTHX_ c, col);
+    put_truth(aTHX_ c, !is);
+  }
+  else if (is_undef_value(aTHX_ value)) cond_null(aTHX_ c, col, op_to_is(aTHX_ o, op), op);
+  else {
+    ident(aTHX_ c, col);
+    NEED(op->len + 2);
+    c->cur += render_op(c->buf + c->cur, op, o->lower);
+    operand(aTHX_ c, value);
+  }
+}
+
 /* SQL::Abstract::_expand_hashtriple: $column => {$op => $value} */
-static void triple(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, const char *rop, STRLEN rl, bool ru, SV *vv) {
-  const sqlaxs_opts *o = c->o;
-  char               op[MAX_OP];
-  STRLEN             n = normalize(aTHX_ rop, rl, ru, op);
-  int                t, prefix;
+static void triple(pTHX_ ctx *c, const slice *col, const slice *op_key, SV *value) {
+  const sqlaxs_opts *o = c->opts;
+  char               buf[MAX_OP];
+  slice              op = normalize(aTHX_ op_key, buf);
+  int                k  = op_kind(&op), t;
 
   DEEPER;
-  switch (op_kind(op, n)) {
+  switch (k) {
     case K_IN:
-      in(aTHX_ c, k, kl, ku, FALSE, vv);
-      break;
     case K_NOT_IN:
-      in(aTHX_ c, k, kl, ku, TRUE, vv);
+      cond_in(aTHX_ c, col, k == K_NOT_IN, value);
       break;
     case K_BETWEEN:
-      between(aTHX_ c, k, kl, ku, FALSE, vv);
-      break;
     case K_NOT_BETWEEN:
-      between(aTHX_ c, k, kl, ku, TRUE, vv);
+      cond_between(aTHX_ c, col, k == K_NOT_BETWEEN, value);
       break;
     case K_AND:
     case K_OR:
-      t = kind(vv);
-      if (t == T_HASH) spread_hash(aTHX_ c, k, kl, ku, (HV *)SvRV(vv), op[0] == 'o');
-      else if (t == T_ARRAY && COUNT((AV *)SvRV(vv)))
-        spread(aTHX_ c, k, kl, ku, NULL, 0, FALSE, AvARRAY((AV *)SvRV(vv)), COUNT((AV *)SvRV(vv)), op[0] == 'o');
-      else
-        croak("Operator '%s' for column \"%" SVf "\" requires a hash or a non-empty array",
-          op[0] == 'o' ? "-or" : "-and", SVfARG(show(aTHX_ k, kl, ku)));
+      t = ref_kind(value);
+      if (t == T_HASH) spread_hash(aTHX_ c, col, (HV *)SvRV(value), k == K_OR);
+      else {
+        SSize_t n = 0;
+        SV    **a = NULL;
+        if (t == T_ARRAY) a = elems(value, &n);
+        if (!n)
+          croak("Operator '%s' for column \"%" SVf "\" requires a hash or a non-empty array",
+            k == K_OR ? "-or" : "-and", SHOW(col));
+        spread(aTHX_ c, col, NULL, a, n, k == K_OR);
+      }
       break;
     case K_IS:
     case K_IS_NOT:
-      if (!is_undef_value(aTHX_ vv)) croak("Operator '%s' can only take undef as argument", n == 2 ? "IS" : "IS NOT");
-      null(aTHX_ c, k, kl, ku, n == 2, op, n);
+      if (!is_undef_value(aTHX_ value))
+        croak("Operator '%s' can only take undef as argument", k == K_IS ? "IS" : "IS NOT");
+      cond_null(aTHX_ c, col, k == K_IS, &op);
       break;
     case K_NOT:
-      if (!is_undef_value(aTHX_ vv)) croak("Operator 'NOT' for a column can only take undef as argument");
-      null(aTHX_ c, k, kl, ku, 0, op, n);
+      if (!is_undef_value(aTHX_ value)) croak("Operator 'NOT' for a column can only take undef as argument");
+      cond_null(aTHX_ c, col, 0, &op);
       break;
     case K_IDENT:
-      ident(aTHX_ c, k, kl, ku);
-      put(aTHX_ c, o->cmp, o->cmpl);
-      ident_sv(aTHX_ c, vv, "Value of -ident");
+      ident(aTHX_ c, col);
+      put(aTHX_ c, o->cmp, o->cmp_len);
+      ident_sv(aTHX_ c, value, "Value of -ident");
       break;
     case K_VALUE:
-      if (kind(vv) == T_UNDEF) null(aTHX_ c, k, kl, ku, o->cmp_null, o->cmp_raw, o->cmp_rawl);
+      if (ref_kind(value) == T_UNDEF) cond_null_cmp(aTHX_ c, col);
       else {
-        ident(aTHX_ c, k, kl, ku);
-        put(aTHX_ c, o->cmp, o->cmpl);
-        placeholder(aTHX_ c, vv);
+        ident(aTHX_ c, col);
+        put(aTHX_ c, o->cmp, o->cmp_len);
+        placeholder(aTHX_ c, value);
       }
       break;
     case K_JSON:
-      ident(aTHX_ c, k, kl, ku);
-      put(aTHX_ c, o->cmp_json, o->cmp_jsonl);
-      json(aTHX_ c, vv);
+      ident(aTHX_ c, col);
+      put(aTHX_ c, o->cmp_json, o->cmp_json_len);
+      json_placeholder(aTHX_ c, value);
       break;
     case K_BIND:
     case K_NEST:
     case K_RENDER:
-      croak("Operator \"%" SVf "\" is not supported for columns", SVfARG(show(aTHX_ rop, rl, ru)));
+      croak("Operator \"%" SVf "\" is not supported for columns", SHOW(op_key));
     default:
-      t = kind(vv);
-      if (t == T_ARRAY) {
-        SV    **a     = AvARRAY((AV *)SvRV(vv));
-        SSize_t count = COUNT((AV *)SvRV(vv));
-        if ((prefix = logic_prefix(a, count))) a++, count--;
-        if (count) spread(aTHX_ c, k, kl, ku, rop, rl, ru, a, count, prefix != 1);
-        else {
-          int is = dwim(o, op, n);
-          if (is < 0)
-            croak("Operator '%" SVf "' applied on an empty array (field '%" SVf "')", SVfARG(show(aTHX_ op, n, FALSE)),
-              SVfARG(show(aTHX_ k, kl, ku)));
-          check_ident(aTHX_ c, k, kl, ku);
-          if (is) put(aTHX_ c, o->sqlfalse, o->falsel);
-          else put(aTHX_ c, o->sqltrue, o->truel);
-        }
-      }
-      else if (is_undef_value(aTHX_ vv)) null(aTHX_ c, k, kl, ku, dwim(o, op, n), op, n);
-      else {
-        ident(aTHX_ c, k, kl, ku);
-        NEED(n + 2);
-        c->cur += render_op(c->buf + c->cur, op, n, o->lower);
-        operand(aTHX_ c, vv);
-      }
+      triple_generic(aTHX_ c, col, op_key, &op, value);
   }
   SHALLOWER;
 }
 
 /* SQL::Abstract::_expand_hashpair_ident: $column => $value */
-static void pair_ident(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, SV *v) {
-  const sqlaxs_opts *o       = c->o;
-  const char        *col     = c->col;
-  STRLEN             collen  = c->collen;
-  bool               colutf8 = c->colutf8;
-  int                prefix;
+static void pair_ident(pTHX_ ctx *c, const slice *col, SV *value) {
+  const sqlaxs_opts *o     = c->opts;
+  const slice       *outer = c->col;
 
   DEEPER;
-  c->col     = k;
-  c->collen  = kl;
-  c->colutf8 = ku;
+  c->col = col;
 
-  switch (kind(v)) {
+  switch (ref_kind(value)) {
     case T_UNDEF:
-      null(aTHX_ c, k, kl, ku, o->cmp_null, o->cmp_raw, o->cmp_rawl);
+      cond_null_cmp(aTHX_ c, col);
       break;
     case T_VALUE:
-      ident(aTHX_ c, k, kl, ku);
-      put(aTHX_ c, o->cmp, o->cmpl);
-      placeholder(aTHX_ c, v);
+      ident(aTHX_ c, col);
+      put(aTHX_ c, o->cmp, o->cmp_len);
+      placeholder(aTHX_ c, value);
       break;
     case T_HASH:
-      spread_hash(aTHX_ c, k, kl, ku, (HV *)SvRV(v), FALSE);
+      spread_hash(aTHX_ c, col, (HV *)SvRV(value), FALSE);
       break;
     case T_ARRAY: {
-      SV    **a = AvARRAY((AV *)SvRV(v));
-      SSize_t n = COUNT((AV *)SvRV(v));
+      SSize_t n;
+      SV    **a = elems(value, &n);
+      int     prefix;
+
       if (!n) {
-        put(aTHX_ c, o->sqlfalse, o->falsel);
+        put_truth(aTHX_ c, FALSE);
         break;
       }
-      if ((prefix = logic_prefix(a, n))) a++, n--;
-      if (!n) croak("Column \"%" SVf "\" has no values for a condition", SVfARG(show(aTHX_ k, kl, ku)));
-      spread(aTHX_ c, k, kl, ku, NULL, 0, FALSE, a, n, prefix ? prefix == 2 : o->logic_or);
+      prefix = logic_prefix(aTHX_ a, n);
+      if (prefix) {
+        a++;
+        n--;
+      }
+      if (!n) croak("Column \"%" SVf "\" has no values for a condition", SHOW(col));
+      spread(aTHX_ c, col, NULL, a, n, prefix ? prefix == LOGIC_OR : o->logic_or);
       break;
     }
     case T_LIT:
-      ident(aTHX_ c, k, kl, ku);
+      ident(aTHX_ c, col);
       PUT(" ");
-      literal(aTHX_ c, SvRV(v));
+      literal(aTHX_ c, SvRV(value));
       break;
     default:
-      ident(aTHX_ c, k, kl, ku);
+      ident(aTHX_ c, col);
       PUT(" ");
-      literal_binds(aTHX_ c, (AV *)SvRV(SvRV(v)), FALSE);
+      literal_binds(aTHX_ c, value, FALSE);
   }
 
-  c->col     = col;
-  c->collen  = collen;
-  c->colutf8 = colutf8;
+  c->col = outer;
   SHALLOWER;
 }
 
 /* SQL::Abstract::_expand_hashpair: $key => $value */
-static int pair(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, SV *v) {
+static int pair(pTHX_ ctx *c, const slice *key, SV *value) {
   STRLEN i;
 
-  if (!kl) croak("Supplying an empty left hand side argument is not supported");
-  if (k[0] == '-' && kl > 1 && k[1] != '\n') return pair_op(aTHX_ c, k, kl, ku, v);
+  if (!key->len) croak("Supplying an empty left hand side argument is not supported");
+  if (key->p[0] == '-' && key->len > 1 && key->p[1] != '\n') return pair_op(aTHX_ c, key, value);
 
   /* Without a word character SQL::Abstract takes the key for an operator, we only do that for ASCII */
-  for (i = 0; i < kl; i++)
-    if (isALPHA(k[i]) || isDIGIT(k[i]) || k[i] == '_' || !UTF8_IS_INVARIANT((U8)k[i])) {
-      pair_ident(aTHX_ c, k, kl, ku, v);
+  for (i = 0; i < key->len; i++)
+    if (isWORDCHAR_A(key->p[i]) || !UTF8_IS_INVARIANT((U8)key->p[i])) {
+      pair_ident(aTHX_ c, key, value);
       return R_SQL;
     }
-  croak("\"%" SVf "\" is not supported as a column name", SVfARG(show(aTHX_ k, kl, ku)));
+  croak("\"%" SVf "\" is not supported as a column name", SHOW(key));
   return R_UNDEF;
 }
 
-/* The parts of an AND or OR over a hash, in key order */
-static int hash_group(pTHX_ ctx *c, HV *h, bool or, bool op) {
+/* The parts of an AND or OR over a hash, in key order. An operator (-and, -or) counts an empty hash as a part. */
+static int hash_group(pTHX_ ctx *c, HV *h, bool use_or, bool from_op) {
   HE    *small[SMALL_KEYS], **he;
   I32    n, i, parts = 0;
   STRLEN start, mark;
+  slice  key;
   int    r;
 
   he = sorted(aTHX_ h, small, &n);
   if (!n) return R_UNDEF;
   if (n == 1) {
-    r = pair(aTHX_ c, HeKEY(he[0]), HeKLEN(he[0]), cBOOL(HeKUTF8(he[0])), HeVAL(he[0]));
-    return op && r == R_UNDEF ? R_EMPTY : r;
+    key = key_slice(he[0]);
+    r   = pair(aTHX_ c, &key, HeVAL(he[0]));
+    return from_op && r == R_UNDEF ? R_EMPTY : r;
   }
 
   /* Parentheses depend on the number of keys, not on how many of them generate SQL */
@@ -984,8 +1125,9 @@ static int hash_group(pTHX_ ctx *c, HV *h, bool or, bool op) {
   PUT("( ");
   for (i = 0; i < n; i++) {
     mark = c->cur;
-    if (parts) LOGIC(or);
-    if (pair(aTHX_ c, HeKEY(he[i]), HeKLEN(he[i]), cBOOL(HeKUTF8(he[i])), HeVAL(he[i])) == R_SQL) parts++;
+    if (parts) LOGIC(use_or);
+    key = key_slice(he[i]);
+    if (pair(aTHX_ c, &key, HeVAL(he[i])) == R_SQL) parts++;
     else if (c->whole) croak("Expressions with empty parts are not supported here");
     else c->cur = mark;
   }
@@ -998,26 +1140,27 @@ static int hash_group(pTHX_ ctx *c, HV *h, bool or, bool op) {
 }
 
 /* SQL::Abstract::_expand_op_andor for arrays: [$key => $value, \%hash, \@array, \'literal', ...] */
-static int array_group(pTHX_ ctx *c, AV *av, bool or) {
+static int array_group(pTHX_ ctx *c, AV *av, bool use_or) {
   SV    **a = AvARRAY(av);
   SSize_t n = COUNT(av), i;
-  STRLEN  start = c->cur, mark, len;
+  STRLEN  start = c->cur, mark;
   int     defined = 0, parts = 0, r;
 
   for (i = 0; i < n; i++) {
     SV *el = ELEM(a, i);
-    int t  = kind(el);
+    int t  = ref_kind(el);
 
     mark = c->cur;
-    if (parts) LOGIC(or);
+    if (parts) LOGIC(use_or);
     if (t == T_UNDEF) croak("Supplying an empty left hand side argument is not supported in array-pairs");
     if (t == T_VALUE) {
-      const char *k;
+      slice key;
       if (SvROK(el)) croak("Objects are not supported as conditions");
-      k = str(aTHX_ c, el, &len, "Condition");
-      if (!len) croak("Supplying an empty left hand side argument is not supported in array-pairs");
-      if (++i >= n) croak("Condition \"%" SVf "\" has no value", SVfARG(show(aTHX_ k, len, cBOOL(SvUTF8(el)))));
-      r = pair(aTHX_ c, k, len, cBOOL(SvUTF8(el)), ELEM(a, i));
+      key = string_of(aTHX_ c, el, "Condition");
+      if (!key.len) croak("Supplying an empty left hand side argument is not supported in array-pairs");
+      i++;
+      if (i >= n) croak("Condition \"%" SVf "\" has no value", SHOW(&key));
+      r = pair(aTHX_ c, &key, ELEM(a, i));
     }
     else if (t == T_ARRAY && !COUNT((AV *)SvRV(el))) r = R_UNDEF;
     else r = expr(aTHX_ c, el);
@@ -1041,77 +1184,96 @@ static int array_group(pTHX_ ctx *c, AV *av, bool or) {
   return R_SQL;
 }
 
-/* SQL::Abstract::_expand_hashpair_op: -$op => $value */
-static int pair_op(pTHX_ ctx *c, const char *k, STRLEN kl, bool ku, SV *v) {
-  char   op[MAX_OP];
-  STRLEN n, len;
-  int    r = R_SQL, t;
+/* -func => [$name, @arguments] */
+static void func_op(pTHX_ ctx *c, SV *value) {
+  SSize_t n = 0;
+  SV    **a = NULL;
+  slice   name;
+  STRLEN  i;
 
-  guard(aTHX_ k + 1, kl - 1, ku);
-  n = normalize(aTHX_ k, kl, ku, op);
+  if (ref_kind(value) == T_ARRAY) a = elems(value, &n);
+  if (n < 1) croak("-func must be in the form [$name, @arguments]");
+  name = string_of(aTHX_ c, ELEM(a, 0), "Function name");
+  if (!name.len) croak("Function names must not be empty");
+  for (i = 0; i < name.len; i++)
+    if (!isPRINT_A(name.p[i])) croak("Function name contains unsupported characters");
+  guard(aTHX_ &name);
+  function_call(aTHX_ c, &name, a + 1, n - 1);
+}
+
+/* SQL::Abstract::_expand_hashpair_op: -$op => $value */
+static int pair_op(pTHX_ ctx *c, const slice *key, SV *value) {
+  char  buf[MAX_OP];
+  slice op, rest;
+  int   r = R_SQL, k, t;
+
+  rest.p    = key->p + 1;
+  rest.len  = key->len - 1;
+  rest.utf8 = key->utf8;
+  guard(aTHX_ &rest);
+  op = normalize(aTHX_ key, buf);
+  k  = op_kind(&op);
+
   DEEPER;
-  switch (op_kind(op, n)) {
+  switch (k) {
     case K_AND:
     case K_OR:
-      t = kind(v);
-      if (t == T_HASH) r = hash_group(aTHX_ c, (HV *)SvRV(v), op[0] == 'o', TRUE);
-      else if (t == T_ARRAY) r = array_group(aTHX_ c, (AV *)SvRV(v), op[0] == 'o');
-      else croak("Operator '%s' requires a hash or an array", op[0] == 'o' ? "-or" : "-and");
+      t = ref_kind(value);
+      if (t == T_HASH) r = hash_group(aTHX_ c, (HV *)SvRV(value), k == K_OR, TRUE);
+      else if (t == T_ARRAY) r = array_group(aTHX_ c, (AV *)SvRV(value), k == K_OR);
+      else croak("Operator '%s' requires a hash or an array", k == K_OR ? "-or" : "-and");
       break;
     case K_NEST:
-      r = expr(aTHX_ c, v);
+      r = expr(aTHX_ c, value);
       break;
     case K_BOOL:
-      t = kind(v);
+      t = ref_kind(value);
       if (t == T_UNDEF) croak("-bool => undef not supported");
-      if (t == T_VALUE && !SvROK(v)) ident_sv(aTHX_ c, v, "Value of -bool");
-      else r = expr(aTHX_ c, v);
+      if (t == T_VALUE && !SvROK(value)) ident_sv(aTHX_ c, value, "Value of -bool");
+      else r = expr(aTHX_ c, value);
       break;
     case K_NOT:
       KW("(NOT ", "(not ");
-      operand(aTHX_ c, v);
+      operand(aTHX_ c, value);
       PUT(")");
       break;
     case K_IDENT:
-      ident_sv(aTHX_ c, v, "Value of -ident");
+      ident_sv(aTHX_ c, value, "Value of -ident");
       break;
     case K_VALUE:
-      placeholder(aTHX_ c, v);
+      placeholder(aTHX_ c, value);
       break;
     case K_JSON:
-      json(aTHX_ c, v);
+      json_placeholder(aTHX_ c, value);
       break;
-    case K_FUNC: {
-      const char *name;
-      STRLEN      i;
-      AV         *av;
-      if (kind(v) != T_ARRAY || COUNT(av = (AV *)SvRV(v)) < 1) croak("-func must be in the form [$name, @arguments]");
-      name = str(aTHX_ c, ELEM(AvARRAY(av), 0), &len, "Function name");
-      if (!len) croak("Function names must not be empty");
-      for (i = 0; i < len; i++)
-        if ((U8)name[i] < 0x20 || (U8)name[i] > 0x7e) croak("Function name contains unsupported characters");
-      guard(aTHX_ name, len, FALSE);
-      func(aTHX_ c, name, len, AvARRAY(av) + 1, COUNT(av) - 1);
+    case K_FUNC:
+      func_op(aTHX_ c, value);
       break;
-    }
     case K_GENERIC:
 
-      /* -not_$op => $value */
-      if (n >= 4 && memEQ(op, "not_", 4)) {
-        if (n == 4) croak("Operator \"%" SVf "\" is not supported here", SVfARG(show(aTHX_ k, kl, ku)));
+      /* -not_$op => $value, which is "-$op" for what follows the "not" */
+      if (BEGINS(op.p, op.len, "not_")) {
+        if (op.len == LIT_LEN("not_")) croak("Operator \"%" SVf "\" is not supported here", SHOW(key));
         KW("(NOT ", "(not ");
-        op[3] = '-';
-        if (pair_op(aTHX_ c, op + 3, n - 3, FALSE, v) != R_SQL)
+        rest.p    = buf + LIT_LEN("not");
+        rest.len  = op.len - LIT_LEN("not");
+        rest.utf8 = FALSE;
+        buf[LIT_LEN("not")] = '-';
+        if (pair_op(aTHX_ c, &rest, value) != R_SQL)
           croak("Undef and empty expressions are not supported as operands");
         PUT(")");
       }
 
       /* Everything else is a function */
-      else if (kind(v) == T_ARRAY) func(aTHX_ c, op, n, AvARRAY((AV *)SvRV(v)), COUNT((AV *)SvRV(v)));
-      else func(aTHX_ c, op, n, &v, 1);
+      else if (ref_kind(value) == T_ARRAY) {
+        SSize_t n;
+        SV    **a = elems(value, &n);
+        function_call(aTHX_ c, &op, a, n);
+      }
+      else function_call(aTHX_ c, &op, &value, 1);
       break;
     default:
-      croak("Operator \"%" SVf "\" is not supported here", SVfARG(show(aTHX_ k, kl, ku)));
+      croak("Operator \"%" SVf "\" is not supported here", SHOW(key));
   }
   SHALLOWER;
   return r;
@@ -1122,7 +1284,7 @@ static int expr(pTHX_ ctx *c, SV *e) {
   int r = R_SQL;
 
   DEEPER;
-  switch (kind(e)) {
+  switch (ref_kind(e)) {
     case T_UNDEF:
       r = R_UNDEF;
       break;
@@ -1133,13 +1295,13 @@ static int expr(pTHX_ ctx *c, SV *e) {
       r = hash_group(aTHX_ c, (HV *)SvRV(e), FALSE, FALSE);
       break;
     case T_ARRAY:
-      r = array_group(aTHX_ c, (AV *)SvRV(e), c->o->logic_or);
+      r = array_group(aTHX_ c, (AV *)SvRV(e), c->opts->logic_or);
       break;
     case T_LIT:
       literal(aTHX_ c, SvRV(e));
       break;
     default:
-      literal_binds(aTHX_ c, (AV *)SvRV(SvRV(e)), FALSE);
+      literal_binds(aTHX_ c, e, FALSE);
   }
   SHALLOWER;
   return r;
@@ -1151,37 +1313,38 @@ static int expr(pTHX_ ctx *c, SV *e) {
 
 /* " WHERE ..." for select, update and delete. Stricter than the original, which binds a plain string as a value in
  * the statement methods and takes it for literal SQL in where(). */
-static void where_clause(pTHX_ ctx *c, SV *w, bool paren) {
+static void where_clause(pTHX_ ctx *c, SV *where, bool paren) {
   STRLEN mark = c->cur;
-  int    t    = kind(w);
+  int    t    = ref_kind(where);
 
   if (t == T_UNDEF) return;
   if (t == T_VALUE) croak("Conditions must be a hash, an array or a reference to literal SQL");
   KW(" WHERE ", " where ");
   if (paren) PUT("( ");
-  if (expr(aTHX_ c, w) != R_SQL) c->cur = mark;
+  if (expr(aTHX_ c, where) != R_SQL) c->cur = mark;
   else if (paren) PUT(" )");
 }
 
 /* The elements of SQL::Abstract::_expand_order_by */
 static void order_items(pTHX_ ctx *c, SV *v, int dir, int level, int *count) {
-  int t = kind(v);
+  int t = ref_kind(v);
 
   if (t == T_ARRAY) {
-    SV    **a = AvARRAY((AV *)SvRV(v));
-    SSize_t n = COUNT((AV *)SvRV(v)), i;
+    SSize_t n, i;
+    SV    **a = elems(v, &n);
     if (level > 1) croak("Arrays in order_by are nested too deeply");
     for (i = 0; i < n; i++) order_items(aTHX_ c, ELEM(a, i), dir, level + 1, count);
     return;
   }
   if (t == T_HASH) {
-    HV *h = (HV *)SvRV(v);
-    HE *he;
-    I32 n = hv_iterinit(h);
-    if (!dir && n == 1 && (he = hv_iternext(h))) {
+    HV *h    = (HV *)SvRV(v);
+    I32 keys = hv_iterinit(h);
+    HE *he   = !dir && keys == 1 ? hv_iternext(h) : NULL;
+
+    if (he) {
       (void)hv_iterinit(h);
-      if (HeKLEN(he) == 4 && fold_eq(HeKEY(he), "-asc", 4)) dir = 1;
-      if (HeKLEN(he) == 5 && fold_eq(HeKEY(he), "-desc", 5)) dir = 2;
+      if (FOLD_EQS(HeKEY(he), HeKLEN(he), "-asc")) dir = DIR_ASC;
+      if (FOLD_EQS(HeKEY(he), HeKLEN(he), "-desc")) dir = DIR_DESC;
       if (dir) {
         order_items(aTHX_ c, HeVAL(he), dir, 0, count);
         return;
@@ -1192,192 +1355,223 @@ static void order_items(pTHX_ ctx *c, SV *v, int dir, int level, int *count) {
   if (t == T_UNDEF || (t == T_VALUE && SvROK(v)))
     croak("Values in order_by must be strings, arrays, hashes or references to literal SQL");
 
-  if ((*count)++) PUT(", ");
+  if (*count) PUT(", ");
+  (*count)++;
   if (t == T_VALUE) ident_sv(aTHX_ c, v, "Value in order_by");
   else if (t == T_LIT) literal(aTHX_ c, SvRV(v));
-  else literal_binds(aTHX_ c, (AV *)SvRV(SvRV(v)), FALSE);
-  if (dir == 1) KW(" ASC", " asc");
-  if (dir == 2) KW(" DESC", " desc");
+  else literal_binds(aTHX_ c, v, FALSE);
+  if (dir == DIR_ASC) KW(" ASC", " asc");
+  if (dir == DIR_DESC) KW(" DESC", " desc");
 }
 
 /* SQL::Abstract::_order_by */
-static void order_by(pTHX_ ctx *c, SV *v) {
+static void order_by_clause(pTHX_ ctx *c, SV *v) {
   STRLEN mark  = c->cur;
   int    count = 0;
 
   KW(" ORDER BY ", " order by ");
-  order_items(aTHX_ c, v, 0, 0, &count);
+  order_items(aTHX_ c, v, DIR_NONE, 0, &count);
   if (!count) c->cur = mark;
 }
 
-/* SQL::Abstract::Pg::_order_by: what follows the conditions of a SELECT */
-static void tail(pTHX_ ctx *c, SV *o) {
-  static const char *const names[] = {"group_by", "having", "order_by", "limit", "offset", "for"};
-  SV   *val[6]  = {NULL, NULL, NULL, NULL, NULL, NULL}, *v;
-  HE   *he, *unknown = NULL;
-  HV   *h;
-  int   t = kind(o), i;
+static void group_by_clause(pTHX_ ctx *c, SV *v) {
+  int     t = option_kind(v);
+  SSize_t n = 0, i;
+  SV    **a = NULL;
 
-  if (!truthy(aTHX_ o)) return;
+  if (t == T_UNDEF) return;
+  KW(" GROUP BY ", " group by ");
+  if (t == T_LIT) {
+    literal(aTHX_ c, SvRV(v));
+    return;
+  }
+  if (t == T_ARRAY) a = elems(v, &n);
+  if (!n) croak("group_by must be a non-empty array or a reference to literal SQL");
+  for (i = 0; i < n; i++) {
+    if (i) PUT(", ");
+    name_or_literal(aTHX_ c, ELEM(a, i), "Value in group_by");
+  }
+}
+
+static void having_clause(pTHX_ ctx *c, SV *v) {
+  int t = option_kind(v);
+
+  if (t == T_UNDEF) return;
+  if (t == T_VALUE) croak("Conditions must be a hash, an array or a reference to literal SQL");
+  KW(" HAVING ", " having ");
+  if (expr(aTHX_ c, v) != R_SQL) croak("having must not be empty");
+}
+
+/* limit and offset, which are bind values */
+static bool is_number_option(SV *v, const char *name) {
+  int t = option_kind(v);
+
+  if (t == T_UNDEF) return FALSE;
+  if (t != T_VALUE) croak("%s must be a number", name);
+  return TRUE;
+}
+
+/* for => 'update' or for => \'literal'. The original writes the word in upper case whatever the case option is. */
+static void for_clause(pTHX_ ctx *c, SV *v) {
+  int t = option_kind(v);
+
+  if (t == T_UNDEF) return;
+  if (t == T_LIT) {
+    KW(" FOR ", " for ");
+    literal(aTHX_ c, SvRV(v));
+  }
+  else if (t == T_VALUE && !SvROK(v)) {
+    slice s = string_of(aTHX_ c, v, "for");
+    if (memNEs(s.p, s.len, "update")) croak("for value \"%" SVf "\" is not allowed", SHOW(&s));
+    KW(" FOR UPDATE", " for UPDATE");
+  }
+  else croak("for must be \"update\" or a reference to literal SQL");
+}
+
+/* SQL::Abstract::Pg::_order_by: what follows the conditions of a SELECT, which is what to order by or a hash of
+ * options */
+static void select_tail(pTHX_ ctx *c, SV *order) {
+  SV *group_by = NULL, *having = NULL, *order_by = NULL, *limit = NULL, *offset = NULL, *lock = NULL;
+  HE *he, *unknown = NULL;
+  HV *h;
+  int t = ref_kind(order);
+
+  if (!truthy(aTHX_ order)) return;
   if (t != T_HASH) {
-    order_by(aTHX_ c, o);
+    order_by_clause(aTHX_ c, order);
     return;
   }
 
-  h = (HV *)SvRV(o);
+  h = (HV *)SvRV(order);
   hv_iterinit(h);
   while ((he = hv_iternext(h))) {
     const char *k  = HeKEY(he);
     STRLEN      kl = HeKLEN(he);
 
     /* The original takes every key that starts like this for the old form, order_by is stricter */
-    if ((kl >= 4 && fold_eq(k, "-asc", 4)) || (kl >= 5 && fold_eq(k, "-desc", 5))) {
+    if (FOLD_BEGINS(k, kl, "-asc") || FOLD_BEGINS(k, kl, "-desc")) {
       (void)hv_iterinit(h);
-      order_by(aTHX_ c, o);
+      order_by_clause(aTHX_ c, order);
       return;
     }
-    for (i = 0; i < 6 && (strlen(names[i]) != kl || memNE(names[i], k, kl)); i++) ;
-    if (i < 6) val[i] = HeVAL(he);
+    if (memEQs(k, kl, "group_by")) group_by = HeVAL(he);
+    else if (memEQs(k, kl, "having")) having = HeVAL(he);
+    else if (memEQs(k, kl, "order_by")) order_by = HeVAL(he);
+    else if (memEQs(k, kl, "limit")) limit = HeVAL(he);
+    else if (memEQs(k, kl, "offset")) offset = HeVAL(he);
+    else if (memEQs(k, kl, "for")) lock = HeVAL(he);
     else unknown = he;
   }
   if (unknown)
-    croak("Unknown option \"%" SVf "\"", SVfARG(show(aTHX_ HeKEY(unknown), HeKLEN(unknown), cBOOL(HeKUTF8(unknown)))));
+    croak("Unknown option \"%" SVf "\"",
+      SVfARG(show(aTHX_ HeKEY(unknown), HeKLEN(unknown), cBOOL(HeUTF8(unknown)))));
 
-  if ((v = val[0]) && (t = kind(v)) != T_UNDEF) {
-    KW(" GROUP BY ", " group by ");
-    if (t == T_LIT) literal(aTHX_ c, SvRV(v));
-    else if (t == T_ARRAY && COUNT((AV *)SvRV(v))) {
-      SV    **a = AvARRAY((AV *)SvRV(v));
-      SSize_t n = COUNT((AV *)SvRV(v)), j;
-      for (j = 0; j < n; j++) {
-        if (j) PUT(", ");
-        name(aTHX_ c, ELEM(a, j), "Value in group_by");
-      }
-    }
-    else croak("group_by must be a non-empty array or a reference to literal SQL");
+  group_by_clause(aTHX_ c, group_by);
+  having_clause(aTHX_ c, having);
+  if (option_kind(order_by) != T_UNDEF) order_by_clause(aTHX_ c, order_by);
+  if (is_number_option(limit, "limit")) {
+    KW(" LIMIT ?", " limit ?");
+    push_copy(aTHX_ c, limit);
   }
-
-  if ((v = val[1]) && (t = kind(v)) != T_UNDEF) {
-    if (t == T_VALUE) croak("Conditions must be a hash, an array or a reference to literal SQL");
-    KW(" HAVING ", " having ");
-    if (expr(aTHX_ c, v) != R_SQL) croak("having must not be empty");
+  if (is_number_option(offset, "offset")) {
+    KW(" OFFSET ?", " offset ?");
+    push_copy(aTHX_ c, offset);
   }
-
-  if ((v = val[2]) && kind(v) != T_UNDEF) order_by(aTHX_ c, v);
-
-  for (i = 3; i < 5; i++)
-    if ((v = val[i]) && (t = kind(v)) != T_UNDEF) {
-      if (t != T_VALUE) croak("%s must be a number", names[i]);
-      if (i == 3) KW(" LIMIT ?", " limit ?");
-      else KW(" OFFSET ?", " offset ?");
-      push_copy(aTHX_ c, v);
-    }
-
-  if ((v = val[5]) && (t = kind(v)) != T_UNDEF) {
-    if (t == T_LIT) {
-      KW(" FOR ", " for ");
-      literal(aTHX_ c, SvRV(v));
-    }
-    else if (t == T_VALUE && !SvROK(v)) {
-      STRLEN      len;
-      const char *p = str(aTHX_ c, v, &len, "for");
-      if (len != 6 || memNE(p, "update", 6))
-        croak("for value \"%" SVf "\" is not allowed", SVfARG(show(aTHX_ p, len, cBOOL(SvUTF8(v)))));
-      KW(" FOR UPDATE", " for UPDATE");
-    }
-    else croak("for must be \"update\" or a reference to literal SQL");
-  }
+  for_clause(aTHX_ c, lock);
 }
 
 /* "$table.$column" for a join, unless the column names its table already */
 static void join_column(pTHX_ ctx *c, SV *table, SV *column) {
-  const sqlaxs_opts *o = c->o;
-  STRLEN             tl, cl;
-  const char        *t, *col = str(aTHX_ c, column, &cl, "Column in join"), *found;
-  SV                *full;
+  const sqlaxs_opts *o     = c->opts;
+  slice              col   = string_of(aTHX_ c, column, "Column in join"), tab, full;
+  const char        *found = NULL;
+  SV                *joined;
 
-  found = o->sepl && cl ? ninstr(col, col + cl, o->sep, o->sep + o->sepl) : NULL;
-  if (found && found > col) {
-    ident(aTHX_ c, col, cl, cBOOL(SvUTF8(column)));
+  if (o->name_sep_len && col.len)
+    found = ninstr(col.p, col.p + col.len, o->name_sep, o->name_sep + o->name_sep_len);
+  if (found && found > col.p) {
+    ident(aTHX_ c, &col);
     return;
   }
   if (!table) croak("Joins need a table to join with");
-  t = str(aTHX_ c, table, &tl, "Table in join");
+  tab = string_of(aTHX_ c, table, "Table in join");
 
   /* The original always joins with "." before it quotes, which is the same as this for the usual name_sep */
-  if (o->sepl == 1 && o->sep[0] == '.') {
-    ident(aTHX_ c, t, tl, cBOOL(SvUTF8(table)));
+  if (memEQs(o->name_sep, o->name_sep_len, ".")) {
+    ident(aTHX_ c, &tab);
     PUT(".");
-    ident(aTHX_ c, col, cl, cBOOL(SvUTF8(column)));
+    ident(aTHX_ c, &col);
     return;
   }
-  full = newSVpvn_flags(t, tl, SVs_TEMP | (SvUTF8(table) ? SVf_UTF8 : 0));
-  sv_catpvs(full, ".");
-  sv_catsv(full, newSVpvn_flags(col, cl, SVs_TEMP | (SvUTF8(column) ? SVf_UTF8 : 0)));
-  ident(aTHX_ c, SvPVX_const(full), SvCUR(full), cBOOL(SvUTF8(full)));
+  joined = newSVpvn_flags(tab.p, tab.len, SVs_TEMP | (tab.utf8 ? SVf_UTF8 : 0));
+  sv_catpvs(joined, ".");
+  sv_catsv(joined, newSVpvn_flags(col.p, col.len, SVs_TEMP | (col.utf8 ? SVf_UTF8 : 0)));
+  full.p    = SvPVX_const(joined);
+  full.len  = SvCUR(joined);
+  full.utf8 = cBOOL(SvUTF8(joined));
+  ident(aTHX_ c, &full);
 }
 
-/* SQL::Abstract::Pg::_table */
-static void from(pTHX_ ctx *c, SV *table) {
-  SV    **a, *first = NULL;
-  SSize_t n, i, jn, p;
-  STRLEN  len, x;
-  int     t = kind(table), tables = 0;
+/* [$table, $fk => $pk, ...] or [-left => $table, $fk => $pk, ...], joined with the first table */
+static void join_clause(pTHX_ ctx *c, SV *first, SV *join) {
+  SSize_t n, table = 0, i;
+  SV    **a = elems(join, &n);
 
-  if (t != T_ARRAY) {
-    name(aTHX_ c, table, "Table");
+  if (n < 3) croak("join must be in the form [$table, $fk => $pk]");
+  if (n % 2 == 0) {
+    slice  type = string_of(aTHX_ c, ELEM(a, 0), "Join type");
+    STRLEN x;
+    if (type.len < 2 || type.p[0] != '-') croak("Join type must be in the form \"-left\"");
+    for (x = 1; x < type.len; x++)
+      if (!isALPHA(type.p[x]) && type.p[x] != ' ') croak("Join type contains unsupported characters");
+    PUT(" ");
+    put_keyword(aTHX_ c, type.p + 1, type.len - 1);
+    table = 1;
+  }
+
+  KW(" JOIN ", " join ");
+  ident_sv(aTHX_ c, ELEM(a, table), "Table in join");
+  KW(" ON (", " on (");
+  for (i = table + 1; i + 1 < n; i += 2) {
+    if (i > table + 1) KW(" AND ", " and ");
+    join_column(aTHX_ c, ELEM(a, table), ELEM(a, i));
+    PUT(" = ");
+    join_column(aTHX_ c, first, ELEM(a, i + 1));
+  }
+  PUT(")");
+}
+
+/* SQL::Abstract::Pg::_table: a table, or a list of tables and joins */
+static void from_clause(pTHX_ ctx *c, SV *table) {
+  SV    **a, *first = NULL;
+  SSize_t n, i;
+  int     tables = 0;
+
+  if (ref_kind(table) != T_ARRAY) {
+    name_or_literal(aTHX_ c, table, "Table");
     return;
   }
 
-  a = AvARRAY((AV *)SvRV(table));
-  n = COUNT((AV *)SvRV(table));
+  a = elems(table, &n);
   for (i = 0; i < n; i++) {
     SV *el = ELEM(a, i);
-    if (kind(el) == T_ARRAY) continue;
-    if (tables++) PUT(", ");
+    if (ref_kind(el) == T_ARRAY) continue;
+    if (tables) PUT(", ");
     else if (!SvROK(el)) first = el;
-    name(aTHX_ c, el, "Table");
+    tables++;
+    name_or_literal(aTHX_ c, el, "Table");
   }
   if (!tables) croak("At least one table is required");
 
-  for (i = 0; i < n; i++) {
-    SV *el = ELEM(a, i), **j;
-    if (kind(el) != T_ARRAY) continue;
-    j  = AvARRAY((AV *)SvRV(el));
-    jn = COUNT((AV *)SvRV(el));
-    if (jn < 3) croak("join must be in the form [$table, $fk => $pk]");
-
-    /* [-left => $table, $fk => $pk, ...] */
-    p = 0;
-    if (jn % 2 == 0) {
-      const char *type = str(aTHX_ c, ELEM(j, 0), &len, "Join type");
-      if (len < 2 || type[0] != '-') croak("Join type must be in the form \"-left\"");
-      for (x = 1; x < len; x++)
-        if (!isALPHA(type[x]) && type[x] != ' ') croak("Join type contains unsupported characters");
-      NEED(len);
-      c->buf[c->cur++] = ' ';
-      for (x = 1; x < len; x++) c->buf[c->cur++] = c->o->lower ? type[x] : toUPPER(type[x]);
-      p = 1;
-    }
-
-    KW(" JOIN ", " join ");
-    ident_sv(aTHX_ c, ELEM(j, p), "Table in join");
-    KW(" ON (", " on (");
-    for (x = p + 1; (SSize_t)x + 1 < jn; x += 2) {
-      if (x > (STRLEN)p + 1) KW(" AND ", " and ");
-      join_column(aTHX_ c, ELEM(j, p), ELEM(j, x));
-      PUT(" = ");
-      join_column(aTHX_ c, first, ELEM(j, x + 1));
-    }
-    PUT(")");
-  }
+  for (i = 0; i < n; i++)
+    if (ref_kind(ELEM(a, i)) == T_ARRAY) join_clause(aTHX_ c, first, ELEM(a, i));
 }
 
 /* SQL::Abstract::Pg::_select_fields, and what SQL::Abstract::select does before */
 static void select_fields(pTHX_ ctx *c, SV *fields) {
   SV    **a;
   SSize_t n, i;
-  int     t = kind(fields);
+  int     t = ref_kind(fields);
 
   if (t != T_ARRAY) {
     if (t != T_UNDEF && (t != T_VALUE || SvROK(fields)))
@@ -1387,29 +1581,29 @@ static void select_fields(pTHX_ ctx *c, SV *fields) {
     return;
   }
 
-  a = AvARRAY((AV *)SvRV(fields));
-  n = COUNT((AV *)SvRV(fields));
+  a = elems(fields, &n);
   if (!n) croak("Fields must not be empty");
   for (i = 0; i < n; i++) {
     SV *el = ELEM(a, i);
     if (i) PUT(", ");
-    t = kind(el);
+    t = ref_kind(el);
     if (t == T_ARRAY) {
-      AV *alias = (AV *)SvRV(el);
-      if (COUNT(alias) != 2) croak("field alias must be in the form [$name => $alias]");
-      name(aTHX_ c, ELEM(AvARRAY(alias), 0), "Field");
+      SSize_t parts;
+      SV    **alias = elems(el, &parts);
+      if (parts != 2) croak("field alias must be in the form [$name => $alias]");
+      name_or_literal(aTHX_ c, ELEM(alias, 0), "Field");
       KW(" AS ", " as ");
-      name(aTHX_ c, ELEM(AvARRAY(alias), 1), "Field alias");
+      name_or_literal(aTHX_ c, ELEM(alias, 1), "Field alias");
     }
-    else if (t == T_LITBIND) literal_binds(aTHX_ c, (AV *)SvRV(SvRV(el)), TRUE);
-    else name(aTHX_ c, el, "Field");
+    else if (t == T_LITBIND) literal_binds(aTHX_ c, el, TRUE);
+    else name_or_literal(aTHX_ c, el, "Field");
   }
 }
 
 /* Update and delete leave out a clause that is undef or an empty string, where insert tests for truth */
-static bool given(pTHX_ SV *v) {
+static bool is_given(pTHX_ SV *v) {
   STRLEN len;
-  int    t = kind(v);
+  int    t = ref_kind(v);
 
   if (t != T_VALUE || SvROK(v)) return t != T_UNDEF;
   (void)SvPV_nomg_const(v, len);
@@ -1417,22 +1611,20 @@ static bool given(pTHX_ SV *v) {
 }
 
 /* SQL::Abstract::_returning */
-static void returning(pTHX_ ctx *c, SV *v) {
+static void returning_clause(pTHX_ ctx *c, SV *v) {
   SV    **a = &v;
   SSize_t n = 1, i;
-  int     t = kind(v);
 
-  if (t == T_ARRAY) {
-    a = AvARRAY((AV *)SvRV(v));
-    n = COUNT((AV *)SvRV(v));
+  if (ref_kind(v) == T_ARRAY) {
+    a = elems(v, &n);
     if (!n) croak("returning must not be empty");
   }
   KW(" RETURNING ", " returning ");
   for (i = 0; i < n; i++) {
     SV *el = ELEM(a, i);
     if (i) PUT(", ");
-    if (kind(el) == T_LITBIND) literal_binds(aTHX_ c, (AV *)SvRV(SvRV(el)), FALSE);
-    else name(aTHX_ c, el, "Value in returning");
+    if (ref_kind(el) == T_LITBIND) literal_binds(aTHX_ c, el, FALSE);
+    else name_or_literal(aTHX_ c, el, "Value in returning");
   }
 }
 
@@ -1440,55 +1632,88 @@ static void returning(pTHX_ ctx *c, SV *v) {
  * in SQL::Abstract 2.000004. Literal SQL has to be a reference (FALSE, nothing is bound), and two hashes with one key
  * are taken apart: {-json => $value} for SQL::Abstract::Pg and {-value => $value}. */
 static bool push_data(pTHX_ ctx *c, SV *v) {
-  int t = kind(v);
+  int t = ref_kind(v);
 
   if (t == T_LIT || t == T_LITBIND) return FALSE;
-  if (t == T_HASH && hv_iterinit((HV *)SvRV(v)) == 1) {
+  if (t == T_HASH) {
+    HV  *h = (HV *)SvRV(v);
     SV **one;
-    if ((one = hv_fetchs((HV *)SvRV(v), "-json", 0))) {
-      push_json(aTHX_ c, *one);
-      return TRUE;
+    if (hv_iterinit(h) == 1) {
+      one = hv_fetchs(h, "-json", 0);
+      if (one) {
+        push_json(aTHX_ c, *one);
+        return TRUE;
+      }
+      one = hv_fetchs(h, "-value", 0);
+      if (one) v = *one;
     }
-    if ((one = hv_fetchs((HV *)SvRV(v), "-value", 0))) v = *one;
   }
   push_value(aTHX_ c, v);
   return TRUE;
 }
 
-static void value(pTHX_ ctx *c, SV *v) {
+/* A placeholder for data, or literal SQL */
+static void data_value(pTHX_ ctx *c, SV *v) {
   if (push_data(aTHX_ c, v)) PUT("?");
   else operand(aTHX_ c, v);
 }
 
 /* SQL::Abstract::_expand_update_set_values: "$column = $value, ..." */
 static void set_values(pTHX_ ctx *c, HV *h) {
-  HE *small[SMALL_KEYS], **he;
-  I32 n, i;
+  HE   *small[SMALL_KEYS], **he;
+  I32   n, i;
+  slice col;
 
   he = sorted(aTHX_ h, small, &n);
   if (!n) croak("No values to set");
   for (i = 0; i < n; i++) {
     if (i) PUT(", ");
-    c->col     = HeKEY(he[i]);
-    c->collen  = HeKLEN(he[i]);
-    c->colutf8 = cBOOL(HeKUTF8(he[i]));
-    ident(aTHX_ c, c->col, c->collen, c->colutf8);
+    col    = key_slice(he[i]);
+    c->col = &col;
+    ident(aTHX_ c, &col);
     PUT(" = ");
-    value(aTHX_ c, HeVAL(he[i]));
+    data_value(aTHX_ c, HeVAL(he[i]));
   }
   c->col = NULL;
 }
 
+/* " ($column, ...) VALUES ($value, ...)" */
+static void insert_hash(pTHX_ ctx *c, HV *h) {
+  HE   *small[SMALL_KEYS], **he;
+  I32   n, i;
+  slice col;
+
+  he = sorted(aTHX_ h, small, &n);
+  if (!n) croak("No values to insert");
+  PUT(" (");
+  for (i = 0; i < n; i++) {
+    if (has_prefix(he[i], '-')) croak("Column names that start with \"-\" are not supported for insert");
+    if (i) PUT(", ");
+    col = key_slice(he[i]);
+    ident(aTHX_ c, &col);
+  }
+  KW(") VALUES (", ") values (");
+  for (i = 0; i < n; i++) {
+    if (i) PUT(", ");
+    col    = key_slice(he[i]);
+    c->col = &col;
+    data_value(aTHX_ c, HeVAL(he[i]));
+  }
+  PUT(")");
+  c->col = NULL;
+}
+
 /* SQL::Abstract::Pg::_expand_insert_clause_from: rows with the columns of all hashes, DEFAULT where one is missing */
-static void bulk(pTHX_ ctx *c, SV **rows, SSize_t n) {
+static void insert_rows(pTHX_ ctx *c, SV **rows, SSize_t n) {
   HV     *columns = (HV *)sv_2mortal((SV *)newHV());
   HE     *small[SMALL_KEYS], **he, *e;
   I32     nk, k;
   SSize_t i;
+  slice   col;
 
   for (i = 0; i < n; i++) {
     HV *row;
-    if (kind(ELEM(rows, i)) != T_HASH) croak("bulk insert values must all be hash references");
+    if (ref_kind(ELEM(rows, i)) != T_HASH) croak("bulk insert values must all be hash references");
     row = (HV *)SvRV(rows[i]);
     hv_iterinit(row);
     while ((e = hv_iternext(row))) {
@@ -1496,7 +1721,8 @@ static void bulk(pTHX_ ctx *c, SV **rows, SSize_t n) {
         (void)hv_iterinit(row);
         croak("Column names that start with \"-\" are not supported for insert");
       }
-      (void)hv_fetch(columns, HeKEY(e), HeKUTF8(e) ? -HeKLEN(e) : HeKLEN(e), 1);
+      col = key_slice(e);
+      (void)fetch_key(aTHX_ columns, &col, 1);
     }
   }
 
@@ -1504,19 +1730,20 @@ static void bulk(pTHX_ ctx *c, SV **rows, SSize_t n) {
   PUT(" (");
   for (k = 0; k < nk; k++) {
     if (k) PUT(", ");
-    ident(aTHX_ c, HeKEY(he[k]), HeKLEN(he[k]), cBOOL(HeKUTF8(he[k])));
+    col = key_slice(he[k]);
+    ident(aTHX_ c, &col);
   }
   KW(") VALUES ", ") values ");
   for (i = 0; i < n; i++) {
     if (i) PUT(", ");
     PUT("(");
     for (k = 0; k < nk; k++) {
-      SV **v = hv_fetch((HV *)SvRV(rows[i]), HeKEY(he[k]), HeKUTF8(he[k]) ? -HeKLEN(he[k]) : HeKLEN(he[k]), 0);
+      SV **v;
       if (k) PUT(", ");
-      c->col     = HeKEY(he[k]);
-      c->collen  = HeKLEN(he[k]);
-      c->colutf8 = cBOOL(HeKUTF8(he[k]));
-      if (v) value(aTHX_ c, *v);
+      col    = key_slice(he[k]);
+      c->col = &col;
+      v      = fetch_key(aTHX_ (HV *)SvRV(rows[i]), &col, 0);
+      if (v) data_value(aTHX_ c, *v);
       else KW("DEFAULT", "default");
     }
     PUT(")");
@@ -1524,76 +1751,304 @@ static void bulk(pTHX_ ctx *c, SV **rows, SSize_t n) {
   c->col = NULL;
 }
 
-/* The on_conflict option of SQL::Abstract::Pg::_insert_returning */
-static void on_conflict(pTHX_ ctx *c, SV *v) {
-  int t = kind(v);
+/* Rows have a column name, which is a key that is not an operator. To the end, so the iterator is left reset. */
+static bool has_column(pTHX_ HV *h) {
+  HE  *he;
+  bool found = FALSE;
 
-  KW(" ON CONFLICT ", " on conflict ");
-  if (t == T_UNDEF) KW("DO NOTHING", "do nothing");
-  else if (t == T_LIT) literal(aTHX_ c, SvRV(v));
-  else if (t == T_LITBIND) literal_binds(aTHX_ c, (AV *)SvRV(SvRV(v)), TRUE);
-  else if (t == T_ARRAY) {
-    AV *av = (AV *)SvRV(v);
-    SV *target, *set;
-    if (COUNT(av) != 2 || kind(set = ELEM(AvARRAY(av), 1)) != T_HASH)
-      croak("on_conflict value must be in the form [$target, \\%%set]");
-    target = ELEM(AvARRAY(av), 0);
-    PUT("(");
-    if (kind(target) == T_ARRAY) {
-      SV    **a = AvARRAY((AV *)SvRV(target));
-      SSize_t n = COUNT((AV *)SvRV(target)), i;
-      if (!n) croak("on_conflict target must not be empty");
-      for (i = 0; i < n; i++) {
-        if (i) PUT(", ");
-        name(aTHX_ c, ELEM(a, i), "on_conflict target");
-      }
-    }
-    else name(aTHX_ c, target, "on_conflict target");
-    KW(") DO UPDATE SET ", ") do update set ");
-    set_values(aTHX_ c, (HV *)SvRV(set));
-  }
-  else croak("on_conflict must be undef, an array or a reference to literal SQL");
+  hv_iterinit(h);
+  while ((he = hv_iternext(h)))
+    if (!has_prefix(he, '-')) found = TRUE;
+  return found;
 }
 
-/* The options of insert, update and delete */
-static void options(pTHX_ SV *o, SV **returning_value, SV **conflict_value) {
+/* What follows the table of an INSERT: a hash, rows, a list of values for unnamed columns, or literal SQL */
+static void insert_values(pTHX_ ctx *c, SV *data) {
+  int t = ref_kind(data);
+
+  if (t == T_HASH) insert_hash(aTHX_ c, (HV *)SvRV(data));
+  else if (t == T_ARRAY) {
+    SSize_t n, i;
+    SV    **a = elems(data, &n);
+
+    if (!n) croak("No values to insert");
+    if (ref_kind(ELEM(a, 0)) == T_HASH && has_column(aTHX_ (HV *)SvRV(a[0]))) insert_rows(aTHX_ c, a, n);
+    else {
+      KW(" VALUES (", " values (");
+      for (i = 0; i < n; i++) {
+        if (i) PUT(", ");
+        data_value(aTHX_ c, ELEM(a, i));
+      }
+      PUT(")");
+    }
+  }
+  else if (t == T_LIT || t == T_LITBIND) {
+    PUT(" ");
+    operand(aTHX_ c, data);
+  }
+  else croak("Values to insert must be a hash, an array or a reference to literal SQL");
+}
+
+/* The on_conflict option of SQL::Abstract::Pg::_insert_returning */
+static void on_conflict_clause(pTHX_ ctx *c, SV *v) {
+  int     t = ref_kind(v);
+  SSize_t n = 0, i;
+  SV    **a = NULL, *target, *set;
+
+  KW(" ON CONFLICT ", " on conflict ");
+  if (t == T_UNDEF) {
+    KW("DO NOTHING", "do nothing");
+    return;
+  }
+  if (t == T_LIT) {
+    literal(aTHX_ c, SvRV(v));
+    return;
+  }
+  if (t == T_LITBIND) {
+    literal_binds(aTHX_ c, v, TRUE);
+    return;
+  }
+  if (t != T_ARRAY) croak("on_conflict must be undef, an array or a reference to literal SQL");
+
+  /* [$target, \%set] or [\@targets, \%set] */
+  a = elems(v, &n);
+  if (n != 2 || ref_kind(ELEM(a, 1)) != T_HASH) croak("on_conflict value must be in the form [$target, \\%%set]");
+  target = ELEM(a, 0);
+  set    = a[1];
+  PUT("(");
+  if (ref_kind(target) == T_ARRAY) {
+    a = elems(target, &n);
+    if (!n) croak("on_conflict target must not be empty");
+    for (i = 0; i < n; i++) {
+      if (i) PUT(", ");
+      name_or_literal(aTHX_ c, ELEM(a, i), "on_conflict target");
+    }
+  }
+  else name_or_literal(aTHX_ c, target, "on_conflict target");
+  KW(") DO UPDATE SET ", ") do update set ");
+  set_values(aTHX_ c, (HV *)SvRV(set));
+}
+
+/* The options of insert, update and delete. Only insert has on_conflict. */
+static void statement_options(pTHX_ SV *options, SV **returning, SV **on_conflict) {
   HV *h;
   HE *he;
-  int t = kind(o);
+  int t = ref_kind(options);
 
   if (t == T_UNDEF) return;
   if (t != T_HASH) croak("Options must be a hash");
-  h = (HV *)SvRV(o);
+  h = (HV *)SvRV(options);
   hv_iterinit(h);
   while ((he = hv_iternext(h))) {
-    if (HeKLEN(he) == 9 && memEQ(HeKEY(he), "returning", 9)) *returning_value = HeVAL(he);
-    else if (conflict_value && HeKLEN(he) == 11 && memEQ(HeKEY(he), "on_conflict", 11)) *conflict_value = HeVAL(he);
+    if (memEQs(HeKEY(he), HeKLEN(he), "returning")) *returning = HeVAL(he);
+    else if (on_conflict && memEQs(HeKEY(he), HeKLEN(he), "on_conflict")) *on_conflict = HeVAL(he);
     else {
       (void)hv_iterinit(h);
-      croak("Unknown option \"%" SVf "\"", SVfARG(show(aTHX_ HeKEY(he), HeKLEN(he), cBOOL(HeKUTF8(he)))));
+      croak("Unknown option \"%" SVf "\"", SVfARG(show(aTHX_ HeKEY(he), HeKLEN(he), cBOOL(HeUTF8(he)))));
     }
   }
 }
 
 /*
- * Objects and statements
+ * Objects
  */
 
-SV *sqlaxs_arg(pTHX_ SV *sv) {
-  if (!sv) return &PL_sv_undef;
-  return SvGMAGICAL(sv) ? sv_mortalcopy(sv) : sv;
+static const char *const option_names[] = {"quote_char", "escape_char", "name_sep", "case", "array_datatypes", "cmp",
+  "logic", "sqltrue", "sqlfalse", "bindtype"};
+enum { O_QUOTE, O_ESCAPE, O_SEP, O_CASE, O_ARRAYS, O_CMP, O_LOGIC, O_TRUE, O_FALSE, O_BINDTYPE, O_COUNT };
+
+static int option_index(const char *p, STRLEN len) {
+  int i;
+  for (i = 0; i < O_COUNT; i++)
+    if (strlen(option_names[i]) == len && memEQ(option_names[i], p, len)) return i;
+  return -1;
 }
 
-static const sqlaxs_opts *opts_of(pTHX_ SV *self) {
-  MAGIC *mg;
-  if (SvROK(self) && SvMAGICAL(SvRV(self)) && (mg = mg_findext(SvRV(self), PERL_MAGIC_ext, &sqlaxs_vtbl)) && mg->mg_obj)
-    return (const sqlaxs_opts *)SvPVX_const(mg->mg_obj);
-  croak("Not a SQL::Abstract::XS object");
-  return NULL;
+/* A list or a hash of options, the last value for an option wins */
+static void parse_options(pTHX_ SV **args, I32 n, SV **val) {
+  I32 i;
+  int x;
+
+  for (x = 0; x < O_COUNT; x++) val[x] = NULL;
+
+  if (n == 1 && ref_kind(args[0]) == T_HASH) {
+    HV *h = (HV *)SvRV(args[0]);
+    HE *he;
+    hv_iterinit(h);
+    while ((he = hv_iternext(h))) {
+      x = option_index(HeKEY(he), HeKLEN(he));
+      if (x < 0) {
+        (void)hv_iterinit(h);
+        croak("Unknown or unsupported option \"%" SVf "\"", SVfARG(show(aTHX_ HeKEY(he), HeKLEN(he), FALSE)));
+      }
+      val[x] = HeVAL(he);
+    }
+    return;
+  }
+
+  if (n % 2) croak("Options must be a hash or a list of names and values");
+  for (i = 0; i < n; i += 2) {
+    slice name = string_of(aTHX_ NULL, args[i], "Option name");
+    x = option_index(name.p, name.len);
+    if (x < 0) croak("Unknown or unsupported option \"%" SVf "\"", SVfARG(show(aTHX_ name.p, name.len, FALSE)));
+    val[x] = args[i + 1];
+  }
 }
 
-static void start(pTHX_ ctx *c, SV *self) {
-  c->o       = opts_of(aTHX_ self);
+static bool is_set(pTHX_ SV *v) {
+  return v && truthy(aTHX_ v);
+}
+
+/* Option strings are short and plain, which keeps quoting simple and fast */
+static U8 option_string(pTHX_ sqlaxs_opts *o, SV *v, char *dst, STRLEN max, const char *option) {
+  slice  s = string_of(aTHX_ NULL, v, option);
+  STRLEN i;
+
+  if (SvTAINTED(v)) o->taint = TRUE;
+
+  if (!s.len || s.len > max) croak("Option \"%s\" must be between 1 and %d characters long", option, (int)max);
+  for (i = 0; i < s.len; i++)
+    if (!isPRINT_A(s.p[i])) croak("Option \"%s\" contains unsupported characters", option);
+  Copy(s.p, dst, s.len, char);
+  return (U8)s.len;
+}
+
+/* quote_char is one string or two, and the closing one escapes itself unless there is an escape_char */
+static void quoting_options(pTHX_ sqlaxs_opts *o, SV *quote, SV *escape) {
+  if (is_set(aTHX_ quote)) {
+    if (ref_kind(quote) == T_ARRAY) {
+      SSize_t n;
+      SV    **a = elems(quote, &n);
+      if (n != 2) croak("Option \"quote_char\" must be a string or an array with two strings");
+      o->quote_left_len  = option_string(aTHX_ o, ELEM(a, 0), o->quote_left, MAX_OPT, option_names[O_QUOTE]);
+      o->quote_right_len = option_string(aTHX_ o, ELEM(a, 1), o->quote_right, MAX_OPT, option_names[O_QUOTE]);
+    }
+    else {
+      o->quote_left_len  = option_string(aTHX_ o, quote, o->quote_left, MAX_OPT, option_names[O_QUOTE]);
+      o->quote_right_len = o->quote_left_len;
+      Copy(o->quote_left, o->quote_right, MAX_OPT, char);
+    }
+  }
+
+  if (is_set(aTHX_ escape)) o->escape_len = option_string(aTHX_ o, escape, o->escape, MAX_OPT, option_names[O_ESCAPE]);
+  else {
+    Copy(o->quote_right, o->escape, MAX_OPT, char);
+    o->escape_len = o->quote_right_len;
+  }
+  o->simple = o->quote_right_len == 1 && o->escape_len == 1 && o->quote_right[0] == o->escape[0];
+}
+
+/* The comparison operator is used all the time, so it is rendered here. With -json the original uses it without
+ * normalizing it first. */
+static void cmp_option(pTHX_ sqlaxs_opts *o, SV *v) {
+  char  buf[MAX_OP];
+  slice raw, op;
+
+  o->cmp_raw[0]  = '=';
+  o->cmp_raw_len = 1;
+  if (is_set(aTHX_ v)) o->cmp_raw_len = option_string(aTHX_ o, v, o->cmp_raw, MAX_OP, option_names[O_CMP]);
+  raw.p    = o->cmp_raw;
+  raw.len  = o->cmp_raw_len;
+  raw.utf8 = FALSE;
+
+  o->cmp_json_len = (U8)render_op(o->cmp_json, &raw, o->lower);
+  op              = normalize(aTHX_ &raw, buf);
+  if (op_kind(&op) != K_GENERIC) croak("Option \"cmp\" does not support this operator");
+  o->cmp_len  = (U8)render_op(o->cmp, &op, o->lower);
+  o->cmp_null = (I8)op_to_is(aTHX_ o, &op);
+}
+
+/* The options live in a string that is attached to the object with magic. Perl code cannot reach or forge it, it is
+ * copied for new threads and freed with the object. */
+static SV *make_object(pTHX_ HV *stash, const sqlaxs_opts *o) {
+  SV *obj  = newSV(0);
+  SV *self = sv_bless(newRV_noinc(obj), stash);
+  SV *data = newSVpvn((const char *)o, sizeof(*o));
+
+  sv_magicext(obj, data, PERL_MAGIC_ext, &sqlaxs_vtbl, NULL, 0);
+  SvREFCNT_dec(data);
+  return self;
+}
+
+/* The options of an object. Only make_object can attach them, so they are what new() has checked. */
+const sqlaxs_opts *sqlaxs_self(pTHX_ SV *self) {
+  MAGIC *mg = NULL;
+
+  SvGETMAGIC(self);
+  if (SvROK(self) && SvMAGICAL(SvRV(self))) mg = mg_findext(SvRV(self), PERL_MAGIC_ext, &sqlaxs_vtbl);
+  if (!mg || !mg->mg_obj) croak("Not a SQL::Abstract::XS object");
+  return (const sqlaxs_opts *)SvPVX_const(mg->mg_obj);
+}
+
+SV *sqlaxs_new(pTHX_ SV *klass, SV **args, I32 n) {
+  SV         *val[O_COUNT], *v;
+  sqlaxs_opts o;
+  HV         *stash;
+  slice       s;
+
+  /* ref($class) || $class */
+  if (SvROK(klass) && SvOBJECT(SvRV(klass))) stash = SvSTASH(SvRV(klass));
+  else {
+    s = string_of(aTHX_ NULL, klass, "Class name");
+    if (!s.len) croak("Class name must not be empty");
+    stash = gv_stashpvn(s.p, s.len, GV_ADD | (s.utf8 ? SVf_UTF8 : 0));
+  }
+
+  parse_options(aTHX_ args, n, val);
+  Zero(&o, 1, sqlaxs_opts);
+
+  quoting_options(aTHX_ &o, val[O_QUOTE], val[O_ESCAPE]);
+
+  v = val[O_SEP];
+  if (is_set(aTHX_ v)) o.name_sep_len = option_string(aTHX_ &o, v, o.name_sep, MAX_OPT, option_names[O_SEP]);
+  else o.whole_names = option_kind(v) != T_UNDEF;
+
+  v = val[O_CASE];
+  if (is_set(aTHX_ v)) {
+    s = string_of(aTHX_ NULL, v, option_names[O_CASE]);
+    if (memEQs(s.p, s.len, "lower")) o.lower = TRUE;
+    else if (memNEs(s.p, s.len, "upper")) croak("Option \"case\" must be \"lower\" or \"upper\"");
+  }
+
+  v = val[O_ARRAYS];
+  if (option_kind(v) != T_UNDEF && !truthy(aTHX_ v))
+    croak("Option \"array_datatypes\" cannot be turned off, arrays are always bind values");
+
+  o.logic_or = TRUE;
+  v          = val[O_LOGIC];
+  if (is_set(aTHX_ v)) {
+    s = string_of(aTHX_ NULL, v, option_names[O_LOGIC]);
+    if (FOLD_EQS(s.p, s.len, "and")) o.logic_or = FALSE;
+    else if (!FOLD_EQS(s.p, s.len, "or")) croak("Option \"logic\" must be \"and\" or \"or\"");
+  }
+
+  v = val[O_BINDTYPE];
+  if (is_set(aTHX_ v)) {
+    s = string_of(aTHX_ NULL, v, option_names[O_BINDTYPE]);
+    if (memEQs(s.p, s.len, "columns")) o.columns = TRUE;
+    else if (memNEs(s.p, s.len, "normal")) croak("Option \"bindtype\" must be \"normal\" or \"columns\"");
+  }
+
+  o.sqltrue_len  = LIT_LEN("1=1");
+  o.sqlfalse_len = LIT_LEN("0=1");
+  Copy("1=1", o.sqltrue, o.sqltrue_len, char);
+  Copy("0=1", o.sqlfalse, o.sqlfalse_len, char);
+  v = val[O_TRUE];
+  if (is_set(aTHX_ v)) o.sqltrue_len = option_string(aTHX_ &o, v, o.sqltrue, MAX_LIT, option_names[O_TRUE]);
+  v = val[O_FALSE];
+  if (is_set(aTHX_ v)) o.sqlfalse_len = option_string(aTHX_ &o, v, o.sqlfalse, MAX_LIT, option_names[O_FALSE]);
+
+  cmp_option(aTHX_ &o, val[O_CMP]);
+
+  return make_object(aTHX_ stash, &o);
+}
+
+/*
+ * Statements
+ */
+
+static void start(pTHX_ ctx *c, const sqlaxs_opts *opts) {
+  c->opts    = opts;
   c->sv      = sv_2mortal(newSV(250));
   c->buf     = SvPVX(c->sv);
   c->cur     = 0;
@@ -1602,10 +2057,9 @@ static void start(pTHX_ ctx *c, SV *self) {
   c->nbind   = 0;
   c->capbind = SQLAXS_INLINE_BINDS;
   c->col     = NULL;
-  c->collen  = 0;
   c->depth   = 0;
-  c->colutf8 = c->utf8 = c->restart = c->whole = FALSE;
-  c->taint   = c->o->taint;
+  c->utf8 = c->restart = c->whole = FALSE;
+  c->taint = c->opts->taint;
   SvPOK_only(c->sv);
 }
 
@@ -1624,316 +2078,108 @@ static bool finish(pTHX_ ctx *c) {
   return FALSE;
 }
 
-/* Option strings are short and plain, which keeps quoting simple and fast */
-static U8 option_string(pTHX_ sqlaxs_opts *o, SV *v, char *dst, STRLEN max, const char *option) {
-  STRLEN      len, i;
-  const char *p = str(aTHX_ NULL, v, &len, option);
-
-  if (SvTAINTED(v)) o->taint = TRUE;
-
-  if (!len || len > max) croak("Option \"%s\" must be between 1 and %d characters long", option, (int)max);
-  for (i = 0; i < len; i++)
-    if ((U8)p[i] < 0x20 || (U8)p[i] > 0x7e) croak("Option \"%s\" contains unsupported characters", option);
-  Copy(p, dst, len, char);
-  return (U8)len;
-}
-
-SV *sqlaxs_new(pTHX_ SV *klass, SV **args, I32 n) {
-  static const char *const names[] = {"quote_char", "escape_char", "name_sep", "case", "array_datatypes", "cmp", "logic",
-    "sqltrue", "sqlfalse", "bindtype"};
-  enum { O_QUOTE, O_ESCAPE, O_SEP, O_CASE, O_ARRAYS, O_CMP, O_LOGIC, O_TRUE, O_FALSE, O_BINDTYPE, O_COUNT };
-  SV         *val[O_COUNT], *obj, *data, *v;
-  sqlaxs_opts o;
-  char        buf[MAX_OP], op[MAX_OP];
-  const char *k, *p;
-  STRLEN      kl, len;
-  HV         *stash, *h = NULL;
-  HE         *he = NULL;
-  I32         i  = 0;
-  int         x;
-
-  /* ref($class) || $class */
-  if (SvROK(klass) && SvOBJECT(SvRV(klass))) stash = SvSTASH(SvRV(klass));
-  else {
-    p = str(aTHX_ NULL, klass, &len, "Class name");
-    if (!len) croak("Class name must not be empty");
-    stash = gv_stashpvn(p, len, GV_ADD | (SvUTF8(klass) ? SVf_UTF8 : 0));
-  }
-
-  /* A list or a hash, the last value for an option wins */
-  for (x = 0; x < O_COUNT; x++) val[x] = NULL;
-  if (n == 1 && kind(args[0]) == T_HASH) hv_iterinit(h = (HV *)SvRV(args[0]));
-  else if (n % 2) croak("Options must be a hash or a list of names and values");
-  for (;;) {
-    if (h) {
-      if (!(he = hv_iternext(h))) break;
-      k  = HeKEY(he);
-      kl = HeKLEN(he);
-      v  = HeVAL(he);
-    }
-    else {
-      if (i >= n) break;
-      k = str(aTHX_ NULL, args[i], &kl, "Option name");
-      v = args[i + 1];
-      i += 2;
-    }
-    for (x = 0; x < O_COUNT && (strlen(names[x]) != kl || memNE(names[x], k, kl)); x++) ;
-    if (x == O_COUNT) {
-      if (h) (void)hv_iterinit(h);
-      croak("Unknown or unsupported option \"%" SVf "\"", SVfARG(show(aTHX_ k, kl, FALSE)));
-    }
-    val[x] = v;
-  }
-
-  Zero(&o, 1, sqlaxs_opts);
-
-  if ((v = val[O_QUOTE]) && truthy(aTHX_ v)) {
-    if (kind(v) == T_ARRAY) {
-      if (COUNT((AV *)SvRV(v)) != 2) croak("Option \"quote_char\" must be a string or an array with two strings");
-      o.qll = option_string(aTHX_ &o, ELEM(AvARRAY((AV *)SvRV(v)), 0), o.ql, MAX_OPT, names[O_QUOTE]);
-      o.qrl = option_string(aTHX_ &o, ELEM(AvARRAY((AV *)SvRV(v)), 1), o.qr, MAX_OPT, names[O_QUOTE]);
-    }
-    else {
-      o.qll = o.qrl = option_string(aTHX_ &o, v, o.ql, MAX_OPT, names[O_QUOTE]);
-      Copy(o.ql, o.qr, MAX_OPT, char);
-    }
-  }
-
-  if ((v = val[O_ESCAPE]) && truthy(aTHX_ v)) o.escl = option_string(aTHX_ &o, v, o.esc, MAX_OPT, names[O_ESCAPE]);
-  else {
-    Copy(o.qr, o.esc, MAX_OPT, char);
-    o.escl = o.qrl;
-  }
-  o.simple = o.qrl == 1 && o.escl == 1 && o.qr[0] == o.esc[0];
-
-  if ((v = val[O_SEP]) && truthy(aTHX_ v)) o.sepl = option_string(aTHX_ &o, v, o.sep, MAX_OPT, names[O_SEP]);
-  else o.whole_names = v && kind(v) != T_UNDEF;
-
-  if ((v = val[O_CASE]) && truthy(aTHX_ v)) {
-    p = str(aTHX_ NULL, v, &len, names[O_CASE]);
-    if (len == 5 && memEQ(p, "lower", 5)) o.lower = TRUE;
-    else if (len != 5 || memNE(p, "upper", 5)) croak("Option \"case\" must be \"lower\" or \"upper\"");
-  }
-
-  if ((v = val[O_ARRAYS]) && kind(v) != T_UNDEF && !truthy(aTHX_ v))
-    croak("Option \"array_datatypes\" cannot be turned off, arrays are always bind values");
-
-  o.logic_or = TRUE;
-  if ((v = val[O_LOGIC]) && truthy(aTHX_ v)) {
-    p = str(aTHX_ NULL, v, &len, names[O_LOGIC]);
-    if (len == 3 && fold_eq(p, "and", 3)) o.logic_or = FALSE;
-    else if (len != 2 || !fold_eq(p, "or", 2)) croak("Option \"logic\" must be \"and\" or \"or\"");
-  }
-
-  if ((v = val[O_BINDTYPE]) && truthy(aTHX_ v)) {
-    p = str(aTHX_ NULL, v, &len, names[O_BINDTYPE]);
-    if (len == 7 && memEQ(p, "columns", 7)) o.columns = TRUE;
-    else if (len != 6 || memNE(p, "normal", 6)) croak("Option \"bindtype\" must be \"normal\" or \"columns\"");
-  }
-
-  Copy("1=1", o.sqltrue, o.truel = 3, char);
-  Copy("0=1", o.sqlfalse, o.falsel = 3, char);
-  if ((v = val[O_TRUE]) && truthy(aTHX_ v)) o.truel = option_string(aTHX_ &o, v, o.sqltrue, MAX_LIT, names[O_TRUE]);
-  if ((v = val[O_FALSE]) && truthy(aTHX_ v)) o.falsel = option_string(aTHX_ &o, v, o.sqlfalse, MAX_LIT, names[O_FALSE]);
-
-  /* The comparison operator is used all the time, so it is rendered here. With -json the original uses it without
-   * normalizing it first. */
-  buf[0] = '=';
-  len    = 1;
-  if ((v = val[O_CMP]) && truthy(aTHX_ v)) len = option_string(aTHX_ &o, v, buf, MAX_OP, names[O_CMP]);
-  Copy(buf, o.cmp_raw, len, char);
-  o.cmp_rawl  = (U8)len;
-  o.cmp_jsonl = (U8)render_op(o.cmp_json, buf, len, o.lower);
-  len         = normalize(aTHX_ buf, len, FALSE, op);
-  if (op_kind(op, len) != K_GENERIC) croak("Option \"cmp\" does not support this operator");
-  o.cmpl     = (U8)render_op(o.cmp, op, len, o.lower);
-  o.cmp_null = (I8)dwim(&o, op, len);
-
-  /* The options live in a string that is attached to the object with magic. Perl code cannot reach or forge it, it
-   * is copied for new threads and freed with the object. */
-  obj  = newSV(0);
-  v    = sv_bless(sv_2mortal(newRV_noinc(obj)), stash);
-  data = newSVpvn((const char *)&o, sizeof(o));
-  sv_magicext(obj, data, PERL_MAGIC_ext, &sqlaxs_vtbl, NULL, 0);
-  SvREFCNT_dec(data);
-  return v;
-}
-
-void sqlaxs_select(pTHX_ ctx *c, SV *self, SV *table, SV *fields, SV *where, SV *order) {
+void sqlaxs_select(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *table, SV *fields, SV *where, SV *order) {
   STRLEN mark;
 
-  self   = sqlaxs_arg(aTHX_ self);
-  table  = sqlaxs_arg(aTHX_ table);
-  fields = sqlaxs_arg(aTHX_ fields);
-  where  = sqlaxs_arg(aTHX_ where);
-  order  = sqlaxs_arg(aTHX_ order);
-  start(aTHX_ c, self);
-again:
+  start(aTHX_ c, opts);
 
-  KW("SELECT ", "select ");
-  select_fields(aTHX_ c, fields);
-  KW(" FROM ", " from ");
-  from(aTHX_ c, table);
-  where_clause(aTHX_ c, where, FALSE);
+  do {
+    KW("SELECT ", "select ");
+    select_fields(aTHX_ c, fields);
+    KW(" FROM ", " from ");
+    from_clause(aTHX_ c, table);
+    where_clause(aTHX_ c, where, FALSE);
 
-  /* The original joins its clauses with a space, and this one starts with a space of its own */
-  mark = c->cur;
-  PUT(" ");
-  tail(aTHX_ c, order);
-  if (c->cur == mark + 1) c->cur = mark;
-  if (finish(aTHX_ c)) goto again;
-}
-
-void sqlaxs_insert(pTHX_ ctx *c, SV *self, SV *table, SV *data, SV *opts) {
-  SV    *returning_value = NULL, *conflict_value = NULL, **a;
-  HE    *small[SMALL_KEYS], **he;
-  I32    nk, k;
-  SSize_t n, i;
-  STRLEN mark;
-  int    t;
-
-  self  = sqlaxs_arg(aTHX_ self);
-  table = sqlaxs_arg(aTHX_ table);
-  data  = sqlaxs_arg(aTHX_ data);
-  opts  = sqlaxs_arg(aTHX_ opts);
-  start(aTHX_ c, self);
-again:
-  options(aTHX_ opts, &returning_value, &conflict_value);
-
-  KW("INSERT INTO ", "insert into ");
-  name(aTHX_ c, table, "Table");
-  t = kind(data);
-  if (t == T_HASH) {
-    he = sorted(aTHX_ (HV *)SvRV(data), small, &nk);
-    if (!nk) croak("No values to insert");
-    PUT(" (");
-    for (k = 0; k < nk; k++) {
-      if (has_prefix(he[k], '-')) croak("Column names that start with \"-\" are not supported for insert");
-      if (k) PUT(", ");
-      ident(aTHX_ c, HeKEY(he[k]), HeKLEN(he[k]), cBOOL(HeKUTF8(he[k])));
-    }
-    KW(") VALUES (", ") values (");
-    for (k = 0; k < nk; k++) {
-      if (k) PUT(", ");
-      c->col     = HeKEY(he[k]);
-      c->collen  = HeKLEN(he[k]);
-      c->colutf8 = cBOOL(HeKUTF8(he[k]));
-      value(aTHX_ c, HeVAL(he[k]));
-    }
-    PUT(")");
-    c->col = NULL;
-  }
-  else if (t == T_ARRAY) {
-    HE *e;
-    bool rows = FALSE;
-    a = AvARRAY((AV *)SvRV(data));
-    n = COUNT((AV *)SvRV(data));
-    if (!n) croak("No values to insert");
-
-    /* Rows if the first value is a hash with a column name, a list of values for unnamed columns otherwise */
-    if (kind(ELEM(a, 0)) == T_HASH) {
-      hv_iterinit((HV *)SvRV(a[0]));
-      while ((e = hv_iternext((HV *)SvRV(a[0]))))
-        if (!has_prefix(e, '-')) rows = TRUE;
-    }
-    if (rows) bulk(aTHX_ c, a, n);
-    else {
-      KW(" VALUES (", " values (");
-      for (i = 0; i < n; i++) {
-        if (i) PUT(", ");
-        value(aTHX_ c, ELEM(a, i));
-      }
-      PUT(")");
-    }
-  }
-  else if (t == T_LIT || t == T_LITBIND) {
+    /* The original joins its clauses with a space, and this one starts with a space of its own */
+    mark = c->cur;
     PUT(" ");
-    operand(aTHX_ c, data);
-  }
-  else croak("Values to insert must be a hash, an array or a reference to literal SQL");
-
-  /* As in select, two spaces before what follows */
-  mark = c->cur;
-  PUT(" ");
-  if (conflict_value) on_conflict(aTHX_ c, conflict_value);
-  if (returning_value && truthy(aTHX_ returning_value)) returning(aTHX_ c, returning_value);
-  if (c->cur == mark + 1) c->cur = mark;
-  if (finish(aTHX_ c)) goto again;
+    select_tail(aTHX_ c, order);
+    if (c->cur == mark + 1) c->cur = mark;
+  } while (finish(aTHX_ c));
 }
 
-void sqlaxs_update(pTHX_ ctx *c, SV *self, SV *table, SV *set, SV *where, SV *opts) {
-  SV *returning_value = NULL;
+void sqlaxs_insert(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *table, SV *data, SV *options) {
+  SV    *returning = NULL, *on_conflict = NULL;
+  STRLEN mark;
 
-  self  = sqlaxs_arg(aTHX_ self);
-  table = sqlaxs_arg(aTHX_ table);
-  set   = sqlaxs_arg(aTHX_ set);
-  where = sqlaxs_arg(aTHX_ where);
-  opts  = sqlaxs_arg(aTHX_ opts);
-  start(aTHX_ c, self);
-again:
-  options(aTHX_ opts, &returning_value, NULL);
+  start(aTHX_ c, opts);
+  statement_options(aTHX_ options, &returning, &on_conflict);
 
-  KW("UPDATE ", "update ");
-  name(aTHX_ c, table, "Table");
-  KW(" SET ", " set ");
-  if (kind(set) != T_HASH) croak("Values to set must be a hash");
-  set_values(aTHX_ c, (HV *)SvRV(set));
-  where_clause(aTHX_ c, where, FALSE);
-  if (returning_value && given(aTHX_ returning_value)) returning(aTHX_ c, returning_value);
-  if (finish(aTHX_ c)) goto again;
+  do {
+    KW("INSERT INTO ", "insert into ");
+    name_or_literal(aTHX_ c, table, "Table");
+    insert_values(aTHX_ c, data);
+
+    /* As in select, two spaces before what follows */
+    mark = c->cur;
+    PUT(" ");
+    if (on_conflict) on_conflict_clause(aTHX_ c, on_conflict);
+    if (returning && truthy(aTHX_ returning)) returning_clause(aTHX_ c, returning);
+    if (c->cur == mark + 1) c->cur = mark;
+  } while (finish(aTHX_ c));
 }
 
-void sqlaxs_delete(pTHX_ ctx *c, SV *self, SV *table, SV *where, SV *opts) {
-  SV *returning_value = NULL;
+void sqlaxs_update(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *table, SV *set, SV *where, SV *options) {
+  SV *returning = NULL;
 
-  self  = sqlaxs_arg(aTHX_ self);
-  table = sqlaxs_arg(aTHX_ table);
-  where = sqlaxs_arg(aTHX_ where);
-  opts  = sqlaxs_arg(aTHX_ opts);
-  start(aTHX_ c, self);
-again:
-  options(aTHX_ opts, &returning_value, NULL);
+  start(aTHX_ c, opts);
+  statement_options(aTHX_ options, &returning, NULL);
 
-  KW("DELETE FROM ", "delete from ");
-  name(aTHX_ c, table, "Table");
-  where_clause(aTHX_ c, where, FALSE);
-  if (returning_value && given(aTHX_ returning_value)) returning(aTHX_ c, returning_value);
-  if (finish(aTHX_ c)) goto again;
+  do {
+    KW("UPDATE ", "update ");
+    name_or_literal(aTHX_ c, table, "Table");
+    KW(" SET ", " set ");
+    if (ref_kind(set) != T_HASH) croak("Values to set must be a hash");
+    set_values(aTHX_ c, (HV *)SvRV(set));
+    where_clause(aTHX_ c, where, FALSE);
+    if (returning && is_given(aTHX_ returning)) returning_clause(aTHX_ c, returning);
+  } while (finish(aTHX_ c));
+}
+
+void sqlaxs_delete(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *table, SV *where, SV *options) {
+  SV *returning = NULL;
+
+  start(aTHX_ c, opts);
+  statement_options(aTHX_ options, &returning, NULL);
+
+  do {
+    KW("DELETE FROM ", "delete from ");
+    name_or_literal(aTHX_ c, table, "Table");
+    where_clause(aTHX_ c, where, FALSE);
+    if (returning && is_given(aTHX_ returning)) returning_clause(aTHX_ c, returning);
+  } while (finish(aTHX_ c));
 }
 
 /* SQL::Abstract::where */
-void sqlaxs_where(pTHX_ ctx *c, SV *self, SV *where, SV *order) {
-  self  = sqlaxs_arg(aTHX_ self);
-  where = sqlaxs_arg(aTHX_ where);
-  order = sqlaxs_arg(aTHX_ order);
-  start(aTHX_ c, self);
-again:
-  where_clause(aTHX_ c, where, TRUE);
-  tail(aTHX_ c, order);
-  if (finish(aTHX_ c)) goto again;
+void sqlaxs_where(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *where, SV *order) {
+  start(aTHX_ c, opts);
+
+  do {
+    where_clause(aTHX_ c, where, TRUE);
+    select_tail(aTHX_ c, order);
+  } while (finish(aTHX_ c));
 }
 
 /* SQL::Abstract::values: the bind values insert and update would return for a hash, without the statement. Without
  * a hash there are no values, not even zero of them (c->nbind is -1). */
-void sqlaxs_values(pTHX_ ctx *c, SV *self, SV *data) {
-  HE *small[SMALL_KEYS], **he;
-  I32 n, i;
+void sqlaxs_values(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *data) {
+  HE   *small[SMALL_KEYS], **he;
+  I32   n, i;
+  slice col;
 
-  self = sqlaxs_arg(aTHX_ self);
-  data = sqlaxs_arg(aTHX_ data);
-  start(aTHX_ c, self);
+  start(aTHX_ c, opts);
   if (!truthy(aTHX_ data)) {
     c->nbind = -1;
     return;
   }
-  if (kind(data) != T_HASH) croak("Values must be a hash");
+  if (ref_kind(data) != T_HASH) croak("Values must be a hash");
 
   he = sorted(aTHX_ (HV *)SvRV(data), small, &n);
   for (i = 0; i < n; i++) {
-    SV *v = HeVAL(he[i]);
-    c->col     = HeKEY(he[i]);
-    c->collen  = HeKLEN(he[i]);
-    c->colutf8 = cBOOL(HeKUTF8(he[i]));
-    if (!push_data(aTHX_ c, v) && kind(v) == T_LITBIND) literal_values(aTHX_ c, (AV *)SvRV(SvRV(v)), FALSE);
+    SV *v  = HeVAL(he[i]);
+    col    = key_slice(he[i]);
+    c->col = &col;
+    if (!push_data(aTHX_ c, v) && ref_kind(v) == T_LITBIND) literal_values(aTHX_ c, (AV *)SvRV(SvRV(v)), FALSE);
   }
+  c->col = NULL;
 }
