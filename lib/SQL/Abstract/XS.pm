@@ -374,7 +374,8 @@ order by, and arrays nested more than two levels deep.
 =item * References where a number is expected (C<limit>, C<offset>), and where a string is expected.
 
 =item * Tied arrays and hashes, tied values inside of data structures, references to code and globs, data
-structures nested more than 100 levels deep, and statements with more than 65535 bind values. See L</"SECURITY">.
+structures nested more than 100 levels deep or with more than 16 million expressions, and statements with more than
+65535 bind values. See L</"SECURITY">.
 
 =back
 
@@ -397,6 +398,9 @@ original loses them.
 
 =item * Hash keys that start with a character that is not ASCII are column names. The original takes some of them for
 operators, depending on how Perl has stored the string.
+
+=item * Only ASCII whitespace counts when names without L</"quote_char"> are checked for a line that starts with
+C<GO>. The original also takes other whitespace there, depending on how Perl has stored the string.
 
 =item * Arguments are never modified, and no warnings are ever emitted.
 
@@ -451,6 +455,7 @@ stack overflow.
 
 =item * A statement can have 65535 bind values and be one gigabyte long, which is what PostgreSQL takes. Data that
 uses the same array or hash in many places can ask for more than any amount of memory holds, and is an error too.
+So is data that takes more than 16 million expressions to walk, even if no SQL comes of it.
 
 =item * An exception leaves nothing behind, no memory and no state.
 

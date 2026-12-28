@@ -34,6 +34,7 @@ typedef struct {
   SSize_t             nbind, capbind;
   const sqlaxs_slice *col;     /* column the next bind value belongs to, for "bindtype => 'columns'" */
   int                 depth;
+  STRLEN              steps;   /* expressions looked at, see DEEPER */
   bool                utf8, taint;
   bool                restart; /* generate the statement again, as characters from the start */
   bool                whole;   /* an expression with an empty part is an error and not shorter */

@@ -29,6 +29,10 @@
 #define MAX_SQL   0x3fffffff
 #define MAX_BINDS 65535
 
+/* Expressions looked at. Shared data that turns into no SQL at all is not stopped by the limits above, and takes
+ * time and not memory. MAX_BINDS values that are all nested MAX_DEPTH deep stay below this. */
+#define MAX_STEPS 0xffffff
+
 typedef sqlaxs_ctx   ctx;
 typedef sqlaxs_slice slice;
 
@@ -96,6 +100,7 @@ enum { DIR_NONE, DIR_ASC, DIR_DESC };
 #define DEEPER \
   STMT_START { \
     if (++c->depth > MAX_DEPTH) croak("Data structure is nested too deeply"); \
+    if (++c->steps > MAX_STEPS) croak("Data structure is too large"); \
   } STMT_END
 #define SHALLOWER c->depth--
 
@@ -301,36 +306,34 @@ static bool has_prefix(const HE *he, char ch) {
   return HeKLEN(he) > 0 && HeKEY(he)[0] == ch;
 }
 
-/* A byte string and a UTF-8 string compared by character. Perl's bytes_cmp_utf8 warns about malformed UTF-8, and a
- * warning handler is Perl code. Its macros for decoding are not in perlapi, so the two bytes are taken apart here. */
-static int mixed_cmp(const U8 *b, STRLEN bl, const U8 *u, STRLEN ul) {
-  const U8 *be = b + bl, *ue = u + ul;
+/* The next character of a key, for comparing keys with and without the UTF-8 flag by character. Perl's
+ * bytes_cmp_utf8 warns about malformed UTF-8, and a warning handler is Perl code. Its macros for decoding are not in
+ * perlapi, so the two bytes are taken apart here. */
+static unsigned key_unit(const U8 **p, const U8 *end, bool utf8) {
+  U8 ch = *(*p)++;
 
-  while (b < be && u < ue) {
-    U8 cb = *b++, cu = *u++;
-
-    /* Two bytes for a character below 256, everything else is larger than any byte */
-    if (!UTF8_IS_INVARIANT(cu)) {
-      if ((cu != 0xc2 && cu != 0xc3) || u == ue || (*u & 0xc0) != 0x80) return -1;
-      cu = (U8)(((cu & 0x03) << 6) | (*u++ & 0x3f));
-    }
-    if (cb != cu) return cb < cu ? -1 : 1;
-  }
-  if (b < be) return 1;
-  return u < ue ? -1 : 0;
+  /* Two bytes for a character below 256. Every other byte counts for itself and is larger than all of those, which
+   * is the order of the characters for valid UTF-8, and still one order for all keys if it is broken. */
+  if (!utf8 || UTF8_IS_INVARIANT(ch)) return ch;
+  if ((ch == 0xc2 || ch == 0xc3) && *p < end && (**p & 0xc0) == 0x80) return ((ch & 0x03u) << 6) | (*(*p)++ & 0x3fu);
+  return 0x100u + ch;
 }
 
 /* "sort keys" compares characters, so keys with and without the UTF-8 flag cannot just be compared as bytes */
 static int key_cmp(const HE *a, const HE *b) {
-  STRLEN la = HeKLEN(a), lb = HeKLEN(b);
-  int    r;
+  STRLEN    la = HeKLEN(a), lb = HeKLEN(b);
+  const U8 *pa = (const U8 *)HeKEY(a), *pb = (const U8 *)HeKEY(b), *ea = pa + la, *eb = pb + lb;
+  int       r;
 
-  if (!HeUTF8(a) == !HeUTF8(b)) {
-    r = memcmp(HeKEY(a), HeKEY(b), la < lb ? la : lb);
+  if (!HeUTF8(a) && !HeUTF8(b)) {
+    r = memcmp(pa, pb, la < lb ? la : lb);
     return r ? r : (la > lb) - (la < lb);
   }
-  if (HeUTF8(a)) return -mixed_cmp((const U8 *)HeKEY(b), lb, (const U8 *)HeKEY(a), la);
-  return mixed_cmp((const U8 *)HeKEY(a), la, (const U8 *)HeKEY(b), lb);
+  while (pa < ea && pb < eb) {
+    unsigned ua = key_unit(&pa, ea, cBOOL(HeUTF8(a))), ub = key_unit(&pb, eb, cBOOL(HeUTF8(b)));
+    if (ua != ub) return ua < ub ? -1 : 1;
+  }
+  return (pa < ea) - (pb < eb);
 }
 
 static int key_cmp_qsort(const void *a, const void *b) {
@@ -559,6 +562,7 @@ static void check_ident(pTHX_ ctx *c, const slice *name) {
   STRLEN mark = c->cur;
   bool   utf8 = c->utf8, restart = c->restart;
 
+  c->utf8 = name->utf8; /* nothing to recode, and nothing of this is kept */
   ident(aTHX_ c, name);
   c->cur     = mark;
   c->utf8    = utf8;
@@ -2058,6 +2062,7 @@ static void start(pTHX_ ctx *c, const sqlaxs_opts *opts) {
   c->capbind = SQLAXS_INLINE_BINDS;
   c->col     = NULL;
   c->depth   = 0;
+  c->steps   = 0;
   c->utf8 = c->restart = c->whole = FALSE;
   c->taint = c->opts->taint;
   SvPOK_only(c->sv);
@@ -2067,6 +2072,7 @@ static void start(pTHX_ ctx *c, const sqlaxs_opts *opts) {
 static bool finish(pTHX_ ctx *c) {
   if (c->restart) {
     c->restart = FALSE;
+    c->steps   = 0;
     c->cur     = 0;
     c->nbind   = 0;
     return TRUE;

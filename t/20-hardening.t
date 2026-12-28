@@ -257,6 +257,11 @@ subtest 'Broken UTF-8 runs no warning handler' => sub {
   is $@,            '', 'no error';
   is scalar @where, 4,  'statement and values';
   is $calls,        0,  'no warnings';
+
+  # These three are only in one order if all keys are compared the same way
+  my %order = ($broken => 1, "\x{e9}\x{100}" => 2, "\xea" => 3);
+  is_deeply [($sql->where(\%order))[1 .. 3]], [2, 3, 1], 'one order for all keys';
+  is $calls, 0, 'no warnings';
 };
 
 subtest 'Magic that XS modules attach' => sub {
@@ -292,6 +297,11 @@ subtest 'Data that uses the same structure many times' => sub {
   my $where = {a => 1};
   $where = [-and => [$where, $where]] for 1 .. 40;
   error_like sub { $sql->where($where) }, qr/^More than 65535 bind values are not supported/, 'a trillion conditions';
+
+  # No values and no SQL, so only the work is limited
+  my $nothing = [];
+  $nothing = [$nothing, $nothing] for 1 .. 30;
+  error_like sub { $sql->where($nothing) }, qr/^Data structure is too large at/, 'a billion times nothing';
 
   my @most = $sql->where({a => {-in => [1 .. 65_535]}});
   is scalar @most, 65_536, 'as many values as PostgreSQL takes';

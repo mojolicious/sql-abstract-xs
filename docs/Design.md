@@ -104,13 +104,15 @@ it protects against.
    - references are never stringified, so no overloading, and objects are only ever bind values
    - nothing is ever freed that could run `DESTROY`: we only make copies and mortals
    - no function is called on input that can warn, because a `__WARN__` handler is Perl code. That is why keys are
-     compared with our own `mixed_cmp` and not with `bytes_cmp_utf8`, which warns about malformed UTF-8
+     compared with our own `key_cmp` and not with `bytes_cmp_utf8`, which warns about malformed UTF-8. It is one
+     order for all keys, valid or not, because `qsort` needs one
 
    Because of this, nothing can change a hash or array while we walk it, and pointers into them stay valid.
 2. **Nesting is limited** to `MAX_DEPTH` (100). Every recursive function counts (`DEEPER`), and circular structures
    end there instead of in a stack overflow. Size is limited to what PostgreSQL takes, `MAX_BINDS` (65535) and
    `MAX_SQL` (1 GiB). Data that uses the same array in many places is small and not circular, but can ask for a
-   statement of any size, and ends there instead of when memory runs out.
+   statement of any size, and ends there instead of when memory runs out. If it turns into no SQL at all, neither
+   limit ends it, so work is limited too: `DEEPER` also counts to `MAX_STEPS` (16 million expressions).
 3. **Errors are `croak` and nothing needs cleaning up.** Everything allocated is a mortal or owned by one. No
    `malloc`, no `SAVEDESTRUCTOR`. Every hash is left with its iterator reset, the way `keys` leaves it, so an `each`
    in the caller's code works afterwards. That includes a `croak` inside an iteration.

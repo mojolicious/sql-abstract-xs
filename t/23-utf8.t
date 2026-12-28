@@ -22,6 +22,9 @@ subtest 'Strings stay what they are' => sub {
   $statement = $sql->select('t', '*', \"a = '\x{ff}\x{fe}'");
   is $statement, "SELECT * FROM \"t\" WHERE a = '\x{ff}\x{fe}'", 'binary literal SQL';
   ok !utf8::is_utf8($statement), 'still bytes';
+  $statement = $sql->where({$bytes => 1, $wide => {-in => []}});
+  is $statement, qq{ WHERE ( ( "$bytes" = ? AND 0=1 ) )}, 'right statement';
+  ok !utf8::is_utf8($statement), 'bytes if the name with characters is only checked';
   $statement = $sql->select($wide, [$wide], {$wide => 1}, $wide);
   is $statement, qq{SELECT "$wide" FROM "$wide" WHERE "$wide" = ?  ORDER BY "$wide"}, 'right statement';
   ok utf8::is_utf8($statement), 'characters';
