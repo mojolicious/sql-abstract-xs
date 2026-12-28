@@ -8,6 +8,7 @@ Revision history for SQL::Abstract::XS
           time. More than 16 million expressions in one statement are an error now.
         - Fixed quadratic time for many conditions that need no column name, if the name has the UTF-8 flag.
         - Fixed hash keys with broken UTF-8 changing their order from one process to the next.
+        - Fixed long names in many conditions that need no column name taking time that no limit counted.
 
 1.00  2026-12-28
         - First release.

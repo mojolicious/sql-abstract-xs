@@ -334,8 +334,8 @@ listed in L</"OPTIONS">. An unknown option is an error, and so is an unknown opt
 expanders, renderers, clauses and plugins.
 
 =item * The names of the tree nodes L<SQL::Abstract> uses internally as operators: C<-op>, C<-bind>, C<-literal>,
-C<-row>, C<-list>, C<-values>, C<-keyword>, C<-alias> and the names of statements and clauses. A function with one of
-these names can still be called with C<-func>.
+C<-row>, C<-list>, C<-values>, C<-keyword> and the names of statements (C<-select>, C<-insert>, C<-update>,
+C<-delete>). A function with one of these names can still be called with C<-func>.
 
 =item * Function names that end with a digit as operators. L<SQL::Abstract> turns C<-md5> into C<MD(?)>. Use
 C<-func =E<gt> ['md5', ...]>.

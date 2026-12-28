@@ -30,7 +30,8 @@
 #define MAX_BINDS 65535
 
 /* Expressions looked at. Shared data that turns into no SQL at all is not stopped by the limits above, and takes
- * time and not memory. MAX_BINDS values that are all nested MAX_DEPTH deep stay below this. */
+ * time and not memory. MAX_BINDS values that are all nested MAX_DEPTH deep stay below this. The bytes of a name that
+ * is checked and not written count too (check_ident). */
 #define MAX_STEPS 0xffffff
 
 typedef sqlaxs_ctx   ctx;
@@ -557,10 +558,14 @@ static void ident(pTHX_ ctx *c, const slice *name) {
   if (!quote) put(aTHX_ c, s.p, s.len);
 }
 
-/* A column that is checked like every other, for a condition that turns out not to need its name */
+/* A column that is checked like every other, for a condition that turns out not to need its name. Nothing of it is
+ * kept, so the size of the statement does not limit this, and the bytes of the name count as work. */
 static void check_ident(pTHX_ ctx *c, const slice *name) {
   STRLEN mark = c->cur;
   bool   utf8 = c->utf8, restart = c->restart;
+
+  if (name->len > MAX_STEPS - c->steps) croak("Data structure is too large");
+  c->steps += name->len;
 
   c->utf8 = name->utf8; /* nothing to recode, and nothing of this is kept */
   ident(aTHX_ c, name);

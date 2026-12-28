@@ -34,7 +34,10 @@ jobs:
       - name: Install dependencies
         run: |
           cpanm -n --installdeps .
-          cpanm -n SQL::Abstract@2.000004
+          cpanm -n --save-dists=/tmp/dists SQL::Abstract@2.000004
+          mkdir /tmp/upstream
+          tar xzf /tmp/dists/authors/id/*/*/*/SQL-Abstract-2.000004.tar.gz -C /tmp/upstream
+          cpanm -n --installdeps /tmp/upstream/SQL-Abstract-2.000004
           cpanm -n SQL::Abstract::Pg Variable::Magic
           cpanm -n Test::Pod Test::Pod::Coverage TAP::Formatter::GitHubActions
       - name: Build
@@ -43,4 +46,13 @@ jobs:
         if: matrix.perl-version == '5.40'
         run: c++ -x c++ -fsyntax-only $(perl -MExtUtils::Embed -e ccopts) -I. sqlaxs.c XS.c
       - name: Run tests
+        env:
+          TEST_UPSTREAM: /tmp/upstream/SQL-Abstract-2.000004
         run: prove --merge --formatter TAP::Formatter::GitHubActions -b t xt
+      - name: Run tests with sanitizers
+        if: matrix.perl-version == '5.40'
+        run: |
+          make realclean
+          perl Makefile.PL OPTIMIZE="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined" LDDLFLAGS="-shared -fsanitize=address,undefined"
+          make
+          LD_PRELOAD=$(gcc -print-file-name=libasan.so) ASAN_OPTIONS=detect_leaks=0 prove -b t xt/fuzz.t

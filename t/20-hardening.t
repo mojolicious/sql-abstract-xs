@@ -303,6 +303,13 @@ subtest 'Data that uses the same structure many times' => sub {
   $nothing = [$nothing, $nothing] for 1 .. 30;
   error_like sub { $sql->where($nothing) }, qr/^Data structure is too large at/, 'a billion times nothing';
 
+  # A name that is checked and not written is work too
+  my $long = 'x' x 1_000_000;
+  is scalar $sql->where({$long => {-in => []}}), ' WHERE ( 0=1 )', 'a long name for nothing';
+  error_like sub {
+    $sql->where({$long => [map { {-in => []} } 1 .. 100]});
+  }, qr/^Data structure is too large at/, 'a long name for nothing, a hundred times';
+
   my @most = $sql->where({a => {-in => [1 .. 65_535]}});
   is scalar @most, 65_536, 'as many values as PostgreSQL takes';
   error_like sub { $sql->where({a => {-in => [1 .. 65_536]}}) }, qr/^More than 65535 bind values are not supported/,

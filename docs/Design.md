@@ -112,7 +112,8 @@ it protects against.
    end there instead of in a stack overflow. Size is limited to what PostgreSQL takes, `MAX_BINDS` (65535) and
    `MAX_SQL` (1 GiB). Data that uses the same array in many places is small and not circular, but can ask for a
    statement of any size, and ends there instead of when memory runs out. If it turns into no SQL at all, neither
-   limit ends it, so work is limited too: `DEEPER` also counts to `MAX_STEPS` (16 million expressions).
+   limit ends it, so work is limited too: `DEEPER` also counts to `MAX_STEPS` (16 million expressions). The bytes of
+   a name that is checked and not written (`check_ident`) count as steps as well.
 3. **Errors are `croak` and nothing needs cleaning up.** Everything allocated is a mortal or owned by one. No
    `malloc`, no `SAVEDESTRUCTOR`. Every hash is left with its iterator reset, the way `keys` leaves it, so an `each`
    in the caller's code works afterwards. That includes a `croak` inside an iteration.
