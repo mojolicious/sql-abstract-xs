@@ -1,0 +1,25 @@
+# Build artifacts
+/blib/
+/Makefile
+/Makefile.old
+/pm_to_blib
+/MYMETA.*
+/SQL-Abstract-XS-*
+# generated from XS.xs by xsubpp on every build
+/XS.c
+*.o
+*.bs
+*.bundle
+*.def
+*.so
+
+# Coverage
+/cover_db/
+*.gcda
+*.gcno
+*.gcov
+
+# Editors / misc
+*.bak
+*~
+.DS_Store

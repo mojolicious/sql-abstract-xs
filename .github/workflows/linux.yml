@@ -1,0 +1,42 @@
+name: linux
+on:
+  push:
+    branches:
+      - '*'
+    tags-ignore:
+      - '*'
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  perl:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        codename:
+          - buster
+        perl-version:
+          - '5.16'
+          - '5.18'
+          - '5.20'
+          - '5.22'
+          - '5.30'
+          - '5.36'
+          - '5.40'
+    container:
+      image: perl:${{ matrix.perl-version }}-${{ matrix.codename }}
+    steps:
+      - uses: actions/checkout@v2
+      - name: perl -V
+        run: perl -V
+      - name: Fix ExtUtils::MakeMaker (for Perl 5.16 and 5.18)
+        run: cpanm -n App::cpanminus ExtUtils::MakeMaker
+      - name: Install dependencies
+        run: |
+          cpanm -n --installdeps .
+          cpanm -n SQL::Abstract::Pg Variable::Magic
+          cpanm -n Test::Pod Test::Pod::Coverage TAP::Formatter::GitHubActions
+      - name: Build
+        run: perl Makefile.PL && make
+      - name: Run tests
+        run: prove --merge --formatter TAP::Formatter::GitHubActions -b t xt
