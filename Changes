@@ -1,4 +1,6 @@
 Revision history for SQL::Abstract::XS
 
+1.01  unreleased
+
 1.00  2026-12-28
         - First release.
