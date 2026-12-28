@@ -150,20 +150,22 @@ finds out immediately. Different SQL is found out in production.
   both have to reject it, or the line is marked `## strict` (we reject) or `## fixed` (we differ on purpose).
 - `xt/pin.pl` writes the results to `t/01` to `t/09` as literal SQL, so the distribution tests the same statements
   without needing the original. Run it after `xt/differential.t` has passed, and read the diff.
-- `xt/random.t` generates random statements (`t/lib/SQLAXSFuzz.pm`) and compares the two modules. A failure prints the
+- `xt/random.t` generates random statements (`xt/lib/SQLAXSFuzz.pm`) and compares the two modules. A failure prints the
   statement, repeat it with `perl -Mblib xt/random.t <seed> <statements>`. `TEST_SEEDS` and `TEST_STATEMENTS` run
   more.
 - `xt/upstream.t` runs the test suite of SQL::Abstract itself with a shim that compares every statement it generates.
 - `xt/parens.t` compares how parentheses around literal SQL for `IN` are removed, for every short string and random
   longer ones. The original looks for the closing parenthesis again for every pair, we match all of them in one pass.
-- `t/24-fuzz.t` is the random test without the original: no crash, as many placeholders as values, same result twice.
+- `xt/fuzz.t` is the random test without the original: no crash, as many placeholders as values, same result twice.
+  It is not in `t/` on purpose: what runs when the module is installed tests specific statements, and nothing that
+  can fail for a reason that is not a bug.
 - `xt/leak.t` runs the corpus a few hundred times and checks that memory does not grow.
 - `xt/bench.pl` and `xt/bench-pg.pl` are where the numbers in the POD come from.
 
 Two things to know before running random or hostile input:
 
 - **SQL::Abstract follows circular data until memory runs out.** Never give it any. The generator in
-  `t/lib/SQLAXSFuzz.pm` cannot produce it, and the tests for circular input (`t/20-hardening.t`) do not involve the
+  `xt/lib/SQLAXSFuzz.pm` cannot produce it, and the tests for circular input (`t/20-hardening.t`) do not involve the
   original.
 - `xt/random.t` and `xt/upstream.t` run their work in child processes under `xt/guard.sh`, which kills them when they
   use too much memory or time. Keep it that way.
@@ -179,7 +181,7 @@ of perl that is signed with the `get-task-allow` entitlement. `TEST_ROUNDS=3` ke
 2. Port the code from the original, with the method name in the comment.
 3. `prove -b xt/differential.t` until there are no differences. Decide what to do with the rest according to "When to
    reject input".
-4. Add it to the generator in `t/lib/SQLAXSFuzz.pm` and run `xt/random.t` with new seeds.
+4. Add it to the generator in `xt/lib/SQLAXSFuzz.pm` and run `xt/random.t` with new seeds.
 5. `perl -Mblib xt/pin.pl`, read the diff of `t/`.
 6. Add an example to the tutorial with `# ?` above it, and run `TEST_FILL_EXAMPLES=1 perl -Iblib/arch -Ilib
    t/30-pod-examples.t`.

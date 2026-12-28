@@ -34,6 +34,7 @@ jobs:
       - name: Install dependencies
         run: |
           cpanm -n --installdeps .
+          cpanm -n SQL::Abstract@2.000001
           cpanm -n SQL::Abstract::Pg Variable::Magic
           cpanm -n Test::Pod Test::Pod::Coverage TAP::Formatter::GitHubActions
       - name: Build

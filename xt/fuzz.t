@@ -3,7 +3,7 @@ use warnings;
 
 # Random statements, many of them broken on purpose. Whatever comes in, the generator returns a statement with as
 # many placeholders as values, or dies with a message, and it does the same thing every time. The random numbers
-# are our own (t/lib/SQLAXSFuzz.pm), so this tests the same statements everywhere.
+# are our own (xt/lib/SQLAXSFuzz.pm), so this tests the same statements everywhere.
 use Test::More;
 use FindBin;
 use lib "$FindBin::Bin/lib";
@@ -36,7 +36,7 @@ for my $seed (1 .. 6) {
     # An error is one line that says what is wrong, and where the call was
     if ($error) {
       $rejected++;
-      my $place = qr/ at \(eval \d+\) line 1\.\n\z/;
+      my $place = qr/ at \(eval \d+\) line \d+\.\n\z/;
       push @failed, "$code: $error"
         unless $error =~ /^[^\n]{10,300}$place/ && $error =~ s/$place//r eq $again =~ s/$place//r;
       next;

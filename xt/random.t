@@ -13,7 +13,7 @@ use Test::More;
 plan skip_all => 'SQL::Abstract::Pg required' unless eval 'use SQL::Abstract::Pg; 1';
 
 use FindBin;
-use lib "$FindBin::Bin/../t/lib";
+use lib "$FindBin::Bin/lib";
 use SQLAXSFuzz;
 use SQL::Abstract::XS;
 

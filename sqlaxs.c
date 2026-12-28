@@ -227,6 +227,14 @@ static bool truthy(pTHX_ SV *v) {
   return t == T_UNDEF ? FALSE : t != T_VALUE || SvROK(v) ? TRUE : cBOOL(SvTRUE_nomg(v));
 }
 
+/* ASCII strings without regard to case. Perl's foldEQ needs an interpreter in some versions and not in others. */
+static bool fold_eq(const char *a, const char *b, STRLEN n) {
+  STRLEN i;
+  for (i = 0; i < n; i++)
+    if (toLOWER(a[i]) != toLOWER(b[i])) return FALSE;
+  return TRUE;
+}
+
 static bool has_prefix(const HE *he, char ch) {
   return HeKLEN(he) > 0 && HeKEY(he)[0] == ch;
 }
@@ -581,7 +589,7 @@ static int dwim(const sqlaxs_opts *o, const char *op, STRLEN n) {
   bool not = FALSE;
 
   if (n == 3 && memEQ(op, "not", 3)) return 0;
-  if ((n == 1 && op[0] == '=') || (n == o->cmp_rawl && foldEQ(op, o->cmp_raw, n))) return 1;
+  if ((n == 1 && op[0] == '=') || (n == o->cmp_rawl && fold_eq(op, o->cmp_raw, n))) return 1;
   if (n == 2 && (memEQ(op, "!=", 2) || memEQ(op, "<>", 2))) return 0;
   if (n > 3 && memEQ(op, "is_", 3)) op += 3, n -= 3;
   if (n > 4 && memEQ(op, "not_", 4)) op += 4, n -= 4, not = TRUE;
@@ -609,8 +617,8 @@ static int logic_prefix(SV **a, SSize_t n) {
 
   /* The original matches with "$", which allows a newline at the end */
   if (len && p[len - 1] == '\n') len--;
-  if (len == 4 && foldEQ(p, "-and", 4)) return 1;
-  if (len == 3 && foldEQ(p, "-or", 3)) return 2;
+  if (len == 4 && fold_eq(p, "-and", 4)) return 1;
+  if (len == 3 && fold_eq(p, "-or", 3)) return 2;
   return 0;
 }
 
@@ -1169,8 +1177,8 @@ static void order_items(pTHX_ ctx *c, SV *v, int dir, int level, int *count) {
     I32 n = hv_iterinit(h);
     if (!dir && n == 1 && (he = hv_iternext(h))) {
       (void)hv_iterinit(h);
-      if (HeKLEN(he) == 4 && foldEQ(HeKEY(he), "-asc", 4)) dir = 1;
-      if (HeKLEN(he) == 5 && foldEQ(HeKEY(he), "-desc", 5)) dir = 2;
+      if (HeKLEN(he) == 4 && fold_eq(HeKEY(he), "-asc", 4)) dir = 1;
+      if (HeKLEN(he) == 5 && fold_eq(HeKEY(he), "-desc", 5)) dir = 2;
       if (dir) {
         order_items(aTHX_ c, HeVAL(he), dir, 0, count);
         return;
@@ -1220,7 +1228,7 @@ static void tail(pTHX_ ctx *c, SV *o) {
     STRLEN      kl = HeKLEN(he);
 
     /* The original takes every key that starts like this for the old form, order_by is stricter */
-    if ((kl >= 4 && foldEQ(k, "-asc", 4)) || (kl >= 5 && foldEQ(k, "-desc", 5))) {
+    if ((kl >= 4 && fold_eq(k, "-asc", 4)) || (kl >= 5 && fold_eq(k, "-desc", 5))) {
       (void)hv_iterinit(h);
       order_by(aTHX_ c, o);
       return;
@@ -1709,8 +1717,8 @@ SV *sqlaxs_new(pTHX_ SV *klass, SV **args, I32 n) {
   o.logic_or = TRUE;
   if ((v = val[O_LOGIC]) && truthy(aTHX_ v)) {
     p = str(aTHX_ NULL, v, &len, names[O_LOGIC]);
-    if (len == 3 && foldEQ(p, "and", 3)) o.logic_or = FALSE;
-    else if (len != 2 || !foldEQ(p, "or", 2)) croak("Option \"logic\" must be \"and\" or \"or\"");
+    if (len == 3 && fold_eq(p, "and", 3)) o.logic_or = FALSE;
+    else if (len != 2 || !fold_eq(p, "or", 2)) croak("Option \"logic\" must be \"and\" or \"or\"");
   }
 
   if ((v = val[O_BINDTYPE]) && truthy(aTHX_ v)) {
