@@ -24,22 +24,29 @@ is_deeply [$sql->insert('t', {a => {json => {b => 1}}})], ['INSERT INTO "t" ("a"
   'right statement';
 is_deeply [$sql->insert('t', {a => {b => 1, -c => 2}})], ['INSERT INTO "t" ("a") VALUES (?)', {'-c' => 2, 'b' => 1}],
   'right statement';
-eval { $sql->insert('t', {a => {}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Empty hashes are not supported as values', 'right error';
+is_deeply [$sql->insert('t', {a => {}})], ['INSERT INTO "t" ("a") VALUES (?)', {}], 'right statement';
 is_deeply [$sql->insert('t', {a => {-value => [1, 2]}})], ['INSERT INTO "t" ("a") VALUES (?)', [1, 2]],
   'right statement';
-is_deeply [$sql->insert('t', {a => {-ident => 'b'}})], ['INSERT INTO "t" ("a") VALUES ("b")'], 'right statement';
-is_deeply [$sql->insert('t', {a => {-lower => 'X'}})], ['INSERT INTO "t" ("a") VALUES (LOWER(?))', 'X'],
+is_deeply [$sql->insert('t', {a => {-value => {-ident => 'b'}}})],
+  ['INSERT INTO "t" ("a") VALUES (?)', {'-ident' => 'b'}], 'right statement';
+is_deeply [$sql->insert('t', {a => {-value => 1, -json => 2}})],
+  ['INSERT INTO "t" ("a") VALUES (?)', {'-json' => 2, '-value' => 1}], 'right statement';
+is_deeply [$sql->insert('t', {a => {-JSON => 1}})], ['INSERT INTO "t" ("a") VALUES (?)', {'-JSON' => 1}],
   'right statement';
-is_deeply [$sql->insert('t', {a => {-func => ['now']}})], ['INSERT INTO "t" ("a") VALUES (NOW())'], 'right statement';
-is_deeply [$sql->insert('t', {a => {-nest => undef, -like => 'x'}})],
-  ['INSERT INTO "t" ("a") VALUES (( LIKE(?) ))', 'x'], 'right statement';
-is_deeply [$sql->insert('t', {a => {-and => [], -lower => 'x'}})],
-  ['INSERT INTO "t" ("a") VALUES (( LOWER(?) ))', 'x'], 'right statement';
-eval { $sql->insert('t', {a => 1}, {on_conflict => [a => {a => {-nest => undef, -like => 'x'}}]}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Expressions with empty parts are not supported here', 'right error';
-is_deeply [$sql->insert('t', {a => 1}, {on_conflict => [a => {a => {-lower => 'x', -upper => 'y'}}]})],
-  ['INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ( LOWER(?) AND UPPER(?) )', 1, 'x', 'y'],
+is_deeply [$sql->insert('t', {a => {-ident => 'b'}})], ['INSERT INTO "t" ("a") VALUES (?)', {'-ident' => 'b'}],
+  'right statement';
+is_deeply [$sql->insert('t', {a => {-lower => 'X'}})], ['INSERT INTO "t" ("a") VALUES (?)', {'-lower' => 'X'}],
+  'right statement';
+is_deeply [$sql->insert('t', {a => {-func => ['now']}})], ['INSERT INTO "t" ("a") VALUES (?)', {'-func' => ['now']}],
+  'right statement';
+is_deeply [$sql->insert('t', {a => {-lower => 'x', -upper => 'y'}})],
+  ['INSERT INTO "t" ("a") VALUES (?)', {'-lower' => 'x', '-upper' => 'y'}], 'right statement';
+is_deeply [$sql->insert('t', {a => 1}, {on_conflict => [a => {a => {-lower => 'x'}, b => [1], c => {-json => [1]}}]})],
+  [
+  'INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ?, "b" = ?, "c" = ?',
+  1,   {'-lower' => 'x'},
+  [1], {'json'   => [1]}
+  ],
   'right statement';
 is_deeply [$sql->insert('t', {a => bless({}, 'Foo')})], ['INSERT INTO "t" ("a") VALUES (?)', bless({}, 'Foo')],
   'right statement';
@@ -57,8 +64,9 @@ is_deeply [$sql->insert('t', [{-json => [1]}, 2])], ['INSERT INTO "t" VALUES (?,
   'right statement';
 eval { $sql->insert('t', []) };
 is $@ =~ s/ at \S+ line \d+\.\n//r, 'No values to insert', 'right error';
-eval { $sql->insert('t', [{}]) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Empty hashes are not supported as values', 'right error';
+is_deeply [$sql->insert('t', [{}])], ['INSERT INTO "t" VALUES (?)', {}], 'right statement';
+is_deeply [$sql->insert('t', [{-lower => 'x'}, [1]])], ['INSERT INTO "t" VALUES (?, ?)', {'-lower' => 'x'}, [1]],
+  'right statement';
 is_deeply [$sql->insert('t', [{a => 1}])], ['INSERT INTO "t" ("a") VALUES (?)', 1], 'right statement';
 is_deeply [$sql->insert('t', [{a => 1, b => 2}, {a => 3, b => 4}])],
   ['INSERT INTO "t" ("a", "b") VALUES (?, ?), (?, ?)', 1, 2, 3, 4], 'right statement';
@@ -78,8 +86,10 @@ eval { $sql->insert('t', [{a => 1}, undef]) };
 is $@ =~ s/ at \S+ line \d+\.\n//r, 'bulk insert values must all be hash references', 'right error';
 eval { $sql->insert('t', [{a => 1}, {-b => 2}]) };
 is $@ =~ s/ at \S+ line \d+\.\n//r, 'Column names that start with "-" are not supported for insert', 'right error';
-is_deeply [$sql->insert('t', \'DEFAULT VALUES')], ['INSERT INTO "t" VALUES DEFAULT VALUES'], 'right statement';
-is_deeply [$sql->insert('t', \['(?, ?)', 1, 2])], ['INSERT INTO "t" VALUES (?, ?)', 1, 2],   'right statement';
+is_deeply [$sql->insert('t', \'DEFAULT VALUES')], ['INSERT INTO "t" DEFAULT VALUES'], 'right statement';
+is_deeply [$sql->insert('t', \['(?, ?)', 1, 2])], ['INSERT INTO "t" (?, ?)', 1, 2], 'right statement';
+is_deeply [$sql->insert('t', \['SELECT a FROM u WHERE b = ?', 1], {returning => 'id'})],
+  ['INSERT INTO "t" SELECT a FROM u WHERE b = ?  RETURNING "id"', 1], 'right statement';
 eval { $sql->insert('t', \'') };
 is $@ =~ s/ at \S+ line \d+\.\n//r, 'Literal SQL must not be empty', 'right error';
 eval { $sql->insert('t', 'x') };

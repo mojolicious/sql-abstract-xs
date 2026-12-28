@@ -1,11 +1,10 @@
 /* Copyright (C) 2026, Sebastian Riedel.
  *
- * This program is free software, you can redistribute it and/or modify it under the terms of the Artistic License
- * version 2.0. */
+ * This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself. */
 
 /* SQL generation in one pass: the arguments are walked once and the statement is written straight into the result
  * string, there is no intermediate tree. Every function here is a port of the default code path of one or more
- * SQL::Abstract 2.000001 and SQL::Abstract::Pg 1.02 methods, named in the comment above it. Rules that keep it safe:
+ * SQL::Abstract 2.000004 and SQL::Abstract::Pg 1.02 methods, named in the comment above it. Rules that keep it safe:
  *
  * - No Perl code runs while a statement is generated. Get-magic of the arguments is run up front (sqlaxs_arg), tied
  *   and magical data is refused afterwards, and neither undef nor references are ever stringified.
@@ -39,7 +38,7 @@ struct sqlaxs_opts {
   char sqltrue[MAX_LIT], sqlfalse[MAX_LIT];
   U8   qll, qrl, escl, sepl, cmpl, cmp_jsonl, cmp_rawl, truel, falsel;
   I8   cmp_null;      /* "column => undef" is IS NULL (1), IS NOT NULL (0) or an error (-1) */
-  bool lower, arrays, columns, logic_or;
+  bool lower, columns, logic_or, whole_names;
   bool simple;        /* one byte closes and escapes a quoted identifier */
   bool taint;         /* an option that ends up in every statement was tainted */
 };
@@ -339,13 +338,17 @@ static void placeholder(pTHX_ ctx *c, SV *v) {
 }
 
 /* -json => $value, the unary operator SQL::Abstract::Pg adds */
-static void json(pTHX_ ctx *c, SV *v) {
+static void push_json(pTHX_ ctx *c, SV *v) {
   HV *h;
 
   if (SvGMAGICAL(v)) check_magic(v);
   h = newHV();
   push_bind(aTHX_ c, sv_2mortal(newRV_noinc((SV *)h)));
   (void)hv_stores(h, "json", newSVsv(v));
+}
+
+static void json(pTHX_ ctx *c, SV *v) {
+  push_json(aTHX_ c, v);
   PUT("?");
 }
 
@@ -454,8 +457,8 @@ static void ident(pTHX_ ctx *c, const char *p, STRLEN len, bool utf8) {
   RECODE(p, len, utf8);
   e = p + len;
 
-  /* SQL::Abstract splits unquoted identifiers on "." if there is no name_sep */
-  if (!o->qll && !sepl) {
+  /* SQL::Abstract splits on "." if there is no name_sep. Only an empty one keeps quoted names in one piece. */
+  if (!sepl && !(o->qll && o->whole_names)) {
     sep  = ".";
     sepl = 1;
   }
@@ -1433,29 +1436,28 @@ static void returning(pTHX_ ctx *c, SV *v) {
   }
 }
 
-/* SQL::Abstract::_expand_insert_value, and the values of SQL::Abstract::_expand_update_set_values. They differ for
- * hashes with keys that are no operators: insert binds them as values, update would take them for conditions. */
-static void value(pTHX_ ctx *c, SV *v, bool insert) {
+/* The values of insert, update and values are data: whatever they look like, they are bind values and never SQL, as
+ * in SQL::Abstract 2.000004. Literal SQL has to be a reference (FALSE, nothing is bound), and two hashes with one key
+ * are taken apart: {-json => $value} for SQL::Abstract::Pg and {-value => $value}. */
+static bool push_data(pTHX_ ctx *c, SV *v) {
   int t = kind(v);
 
-  if (t == T_HASH) {
-    HV  *h = (HV *)SvRV(v);
-    HE  *he;
-    bool plain = FALSE, any = FALSE;
-    hv_iterinit(h);
-    while ((he = hv_iternext(h))) {
-      any = TRUE;
-      if (!has_prefix(he, '-')) plain = TRUE;
+  if (t == T_LIT || t == T_LITBIND) return FALSE;
+  if (t == T_HASH && hv_iterinit((HV *)SvRV(v)) == 1) {
+    SV **one;
+    if ((one = hv_fetchs((HV *)SvRV(v), "-json", 0))) {
+      push_json(aTHX_ c, *one);
+      return TRUE;
     }
-    if (!any) croak("Empty hashes are not supported as values");
-    if (plain && !insert) croak("Hashes are not supported as values for updates, use {-json => ...}");
-    if (plain) t = T_VALUE;
+    if ((one = hv_fetchs((HV *)SvRV(v), "-value", 0))) v = *one;
   }
+  push_value(aTHX_ c, v);
+  return TRUE;
+}
 
-  if (t == T_UNDEF || t == T_VALUE || (t == T_ARRAY && c->o->arrays)) placeholder(aTHX_ c, v);
-  else if (t == T_ARRAY) literal_binds(aTHX_ c, (AV *)SvRV(v), FALSE);
-  else if (insert) operand(aTHX_ c, v);
-  else operand_whole(aTHX_ c, v);
+static void value(pTHX_ ctx *c, SV *v) {
+  if (push_data(aTHX_ c, v)) PUT("?");
+  else operand(aTHX_ c, v);
 }
 
 /* SQL::Abstract::_expand_update_set_values: "$column = $value, ..." */
@@ -1472,7 +1474,7 @@ static void set_values(pTHX_ ctx *c, HV *h) {
     c->colutf8 = cBOOL(HeKUTF8(he[i]));
     ident(aTHX_ c, c->col, c->collen, c->colutf8);
     PUT(" = ");
-    value(aTHX_ c, HeVAL(he[i]), FALSE);
+    value(aTHX_ c, HeVAL(he[i]));
   }
   c->col = NULL;
 }
@@ -1514,7 +1516,7 @@ static void bulk(pTHX_ ctx *c, SV **rows, SSize_t n) {
       c->col     = HeKEY(he[k]);
       c->collen  = HeKLEN(he[k]);
       c->colutf8 = cBOOL(HeKUTF8(he[k]));
-      if (v) value(aTHX_ c, *v, TRUE);
+      if (v) value(aTHX_ c, *v);
       else KW("DEFAULT", "default");
     }
     PUT(")");
@@ -1705,6 +1707,7 @@ SV *sqlaxs_new(pTHX_ SV *klass, SV **args, I32 n) {
   o.simple = o.qrl == 1 && o.escl == 1 && o.qr[0] == o.esc[0];
 
   if ((v = val[O_SEP]) && truthy(aTHX_ v)) o.sepl = option_string(aTHX_ &o, v, o.sep, MAX_OPT, names[O_SEP]);
+  else o.whole_names = v && kind(v) != T_UNDEF;
 
   if ((v = val[O_CASE]) && truthy(aTHX_ v)) {
     p = str(aTHX_ NULL, v, &len, names[O_CASE]);
@@ -1712,7 +1715,8 @@ SV *sqlaxs_new(pTHX_ SV *klass, SV **args, I32 n) {
     else if (len != 5 || memNE(p, "upper", 5)) croak("Option \"case\" must be \"lower\" or \"upper\"");
   }
 
-  o.arrays = (v = val[O_ARRAYS]) && truthy(aTHX_ v);
+  if ((v = val[O_ARRAYS]) && kind(v) != T_UNDEF && !truthy(aTHX_ v))
+    croak("Option \"array_datatypes\" cannot be turned off, arrays are always bind values");
 
   o.logic_or = TRUE;
   if ((v = val[O_LOGIC]) && truthy(aTHX_ v)) {
@@ -1814,7 +1818,7 @@ again:
       c->col     = HeKEY(he[k]);
       c->collen  = HeKLEN(he[k]);
       c->colutf8 = cBOOL(HeKUTF8(he[k]));
-      value(aTHX_ c, HeVAL(he[k]), TRUE);
+      value(aTHX_ c, HeVAL(he[k]));
     }
     PUT(")");
     c->col = NULL;
@@ -1837,13 +1841,13 @@ again:
       KW(" VALUES (", " values (");
       for (i = 0; i < n; i++) {
         if (i) PUT(", ");
-        value(aTHX_ c, ELEM(a, i), TRUE);
+        value(aTHX_ c, ELEM(a, i));
       }
       PUT(")");
     }
   }
   else if (t == T_LIT || t == T_LITBIND) {
-    KW(" VALUES ", " values ");
+    PUT(" ");
     operand(aTHX_ c, data);
   }
   else croak("Values to insert must be a hash, an array or a reference to literal SQL");
@@ -1927,13 +1931,9 @@ void sqlaxs_values(pTHX_ ctx *c, SV *self, SV *data) {
   he = sorted(aTHX_ (HV *)SvRV(data), small, &n);
   for (i = 0; i < n; i++) {
     SV *v = HeVAL(he[i]);
-    int t = kind(v);
     c->col     = HeKEY(he[i]);
     c->collen  = HeKLEN(he[i]);
     c->colutf8 = cBOOL(HeKUTF8(he[i]));
-    if (t == T_UNDEF || t == T_VALUE || (t == T_ARRAY && c->o->arrays)) push_value(aTHX_ c, v);
-    else if (t == T_ARRAY) literal_values(aTHX_ c, (AV *)SvRV(v), FALSE);
-    else if (t == T_LITBIND) literal_values(aTHX_ c, (AV *)SvRV(SvRV(v)), FALSE);
-    else if (t != T_LIT) croak("Hashes are not supported as values here");
+    if (!push_data(aTHX_ c, v) && kind(v) == T_LITBIND) literal_values(aTHX_ c, (AV *)SvRV(SvRV(v)), FALSE);
   }
 }

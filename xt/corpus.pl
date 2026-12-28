@@ -18,6 +18,7 @@ my @quoting = (
   [name_sep    => '.',  quote_char => ['[', ']']],
   [name_sep    => '.',  quote_char => '"', escape_char => '\\'],
   [name_sep    => '::', quote_char => '"'],
+  [name_sep    => '',   quote_char => '"'],
   [quote_char  => '"'],
   [name_sep    => '.'],
   [escape_char => '', quote_char => '', name_sep => '.', case => 'upper'],
@@ -271,7 +272,7 @@ W {a => {-in => [{-ident => 'b'}, {-value => 2}]}}
 W {a => {-in => [{-upper => 'x'}]}}
 W {a => {-in => [[1, 2]]}}
 W {a => {-in => undef}}
-W {a => {-in => [1, undef]}}
+W {a => {-in => [1, undef]}} ## strict
 W {a => {-in => {}}} ## strict
 W {a => {-in => \''}} ## strict
 W {a => {-in => \'()'}} ## strict
@@ -552,19 +553,20 @@ insert('t', {a => \'now()'})
 insert('t', {a => \['? + 1', 5]})
 insert('t', {a => [1, 2]})
 insert('t', {a => ['now() + ?', 1]})
-insert('t', {a => []}) ## strict
+insert('t', {a => []})
 insert('t', {a => {-json => {b => 1}}})
 insert('t', {a => {json => {b => 1}}})
 insert('t', {a => {b => 1, -c => 2}})
-insert('t', {a => {}}) ## strict
+insert('t', {a => {}})
 insert('t', {a => {-value => [1, 2]}})
+insert('t', {a => {-value => {-ident => 'b'}}})
+insert('t', {a => {-value => 1, -json => 2}})
+insert('t', {a => {-JSON => 1}})
 insert('t', {a => {-ident => 'b'}})
 insert('t', {a => {-lower => 'X'}})
 insert('t', {a => {-func => ['now']}})
-insert('t', {a => {-nest => undef, -like => 'x'}})
-insert('t', {a => {-and => [], -lower => 'x'}})
-insert('t', {a => 1}, {on_conflict => [a => {a => {-nest => undef, -like => 'x'}}]})
-insert('t', {a => 1}, {on_conflict => [a => {a => {-lower => 'x', -upper => 'y'}}]})
+insert('t', {a => {-lower => 'x', -upper => 'y'}})
+insert('t', {a => 1}, {on_conflict => [a => {a => {-lower => 'x'}, b => [1], c => {-json => [1]}}]})
 insert('t', {a => bless({}, 'Foo')})
 insert('t', {'a.b' => 1, 'c"d' => 2})
 insert('t', {-a => 1}) ## strict
@@ -574,7 +576,8 @@ insert('t', [1, undef, \'now()', {-json => [1]}])
 insert('t', [[1, 2], 3])
 insert('t', [{-json => [1]}, 2])
 insert('t', []) ## strict
-insert('t', [{}]) ## strict
+insert('t', [{}])
+insert('t', [{-lower => 'x'}, [1]])
 insert('t', [{a => 1}])
 insert('t', [{a => 1, b => 2}, {a => 3, b => 4}])
 insert('t', [{a => 1}, {b => 2}])
@@ -585,6 +588,7 @@ insert('t', [{a => 1}, undef])
 insert('t', [{a => 1}, {-b => 2}]) ## strict
 insert('t', \'DEFAULT VALUES')
 insert('t', \['(?, ?)', 1, 2])
+insert('t', \['SELECT a FROM u WHERE b = ?', 1], {returning => 'id'})
 insert('t', \'') ## strict
 insert('t', 'x')
 insert('t', undef) ## strict
@@ -640,16 +644,11 @@ update('t', {a => {-json => [1]}})
 update('t', {a => {-value => {b => 1}}})
 update('t', {a => {-ident => 'b'}})
 update('t', {a => {-lower => 'X'}})
-update('t', {a => {b => 1}}) ## strict
+update('t', {a => {b => 1}})
 update('t', {a => {-lower => 'x', -upper => 'y'}})
-update('t', {a => {-and => [-lower => 'x', -upper => 'y'], -coalesce => [1, 2]}})
-update('t', {a => {-nest => undef, -like => 'x'}})
-update('t', {a => {-or => {}, -lower => 'x', -upper => 'y'}})
-update('t', {a => {-and => [], -lower => 'x'}}) ## strict
-update('t', {a => {-and => [-lower => 'x', []]}}) ## strict
-update('t', {a => {-nest => undef}}) ## strict
-update('t', {a => {-or => [-nest => undef, -lower => 'x']}}) ## strict
-update('t', {a => {}}) ## strict
+update('t', {a => {-json => 1, b => 2}})
+update('t', {a => {}})
+update('t', {a => []})
 update('t', {a => bless([], 'Foo')})
 update('t', {'t.a' => 1})
 update('t', {-a => 1})
@@ -663,7 +662,7 @@ update('t', {a => 1}, {id => 1}, {returning => ['id', 'a']})
 update('t', {a => 1}, {id => 1}, {returning => \'*'})
 update('t', {a => 1}, {id => 1}, {returning => \['a + ?', 1]})
 update('t', {a => 1}, {id => 1}, {returning => undef})
-update('t', {a => 1}, {id => 1}, {returning => ''})
+update('t', {a => 1}, {id => 1}, {returning => ''}) ## fixed
 update('t', {a => 1}, {id => 1}, {returning => 0})
 update('t', {a => 1}, {id => 1}, {})
 update('t', {a => 1}, {id => 1}, {where => {x => 1}}) ## strict
@@ -677,7 +676,7 @@ delete('t', {})
 delete('t', {id => 1})
 delete('t', {id => [1, 2]}, {returning => '*'})
 delete('t', {id => 1}, {returning => ['id']})
-delete('t', {id => 1}, {returning => ''})
+delete('t', {id => 1}, {returning => ''}) ## fixed
 delete('t', {id => 1}, {returning => 0})
 delete('t', {id => 1}, {returning => undef})
 delete('t', \'id = 1')
@@ -710,6 +709,7 @@ values({a => [1, 2]})
 values({a => \'now()'})
 values({a => \['? + ?', 1, 2]})
 values({a => {-json => [1]}})
+values({a => {-value => 1}, b => {c => 1}, d => {-lower => 'x'}, e => {}})
 values({a => bless({}, 'Foo')})
 values(undef)
 values({})

@@ -7,37 +7,24 @@ use SQL::Abstract::XS;
 
 my $sql = SQL::Abstract::XS->new(array_datatypes => 1, name_sep => '.', quote_char => '"');
 
-is_deeply [$sql->update('t', {a => 1})],              ['UPDATE "t" SET "a" = ?', 1],                'right statement';
-is_deeply [$sql->update('t', {a => 1, b => 2})],      ['UPDATE "t" SET "a" = ?, "b" = ?', 1, 2],    'right statement';
-is_deeply [$sql->update('t', {a => undef})],          ['UPDATE "t" SET "a" = ?', undef],            'right statement';
-is_deeply [$sql->update('t', {a => \'a + 1'})],       ['UPDATE "t" SET "a" = a + 1'],               'right statement';
-is_deeply [$sql->update('t', {a => \['a + ?', 1]})],  ['UPDATE "t" SET "a" = a + ?', 1],            'right statement';
-is_deeply [$sql->update('t', {a => [1, 2]})],         ['UPDATE "t" SET "a" = ?', [1, 2]],           'right statement';
-is_deeply [$sql->update('t', {a => ['a + ?', 1]})],   ['UPDATE "t" SET "a" = ?', ['a + ?', 1]],     'right statement';
-is_deeply [$sql->update('t', {a => {-json => [1]}})], ['UPDATE "t" SET "a" = ?', {'json' => [1]}],  'right statement';
-is_deeply [$sql->update('t', {a => {-value => {b => 1}}})], ['UPDATE "t" SET "a" = ?', {'b' => 1}], 'right statement';
-is_deeply [$sql->update('t', {a => {-ident => 'b'}})],      ['UPDATE "t" SET "a" = "b"'],           'right statement';
-is_deeply [$sql->update('t', {a => {-lower => 'X'}})],      ['UPDATE "t" SET "a" = LOWER(?)', 'X'], 'right statement';
-eval { $sql->update('t', {a => {b => 1}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Hashes are not supported as values for updates, use {-json => ...}', 'right error';
+is_deeply [$sql->update('t', {a => 1})],              ['UPDATE "t" SET "a" = ?', 1],             'right statement';
+is_deeply [$sql->update('t', {a => 1, b => 2})],      ['UPDATE "t" SET "a" = ?, "b" = ?', 1, 2], 'right statement';
+is_deeply [$sql->update('t', {a => undef})],          ['UPDATE "t" SET "a" = ?', undef],         'right statement';
+is_deeply [$sql->update('t', {a => \'a + 1'})],       ['UPDATE "t" SET "a" = a + 1'],            'right statement';
+is_deeply [$sql->update('t', {a => \['a + ?', 1]})],  ['UPDATE "t" SET "a" = a + ?', 1],              'right statement';
+is_deeply [$sql->update('t', {a => [1, 2]})],         ['UPDATE "t" SET "a" = ?',     [1, 2]],         'right statement';
+is_deeply [$sql->update('t', {a => ['a + ?', 1]})],   ['UPDATE "t" SET "a" = ?',     ['a + ?', 1]],   'right statement';
+is_deeply [$sql->update('t', {a => {-json => [1]}})], ['UPDATE "t" SET "a" = ?', {'json' => [1]}],    'right statement';
+is_deeply [$sql->update('t', {a => {-value => {b => 1}}})], ['UPDATE "t" SET "a" = ?', {'b' => 1}],   'right statement';
+is_deeply [$sql->update('t', {a => {-ident => 'b'}})], ['UPDATE "t" SET "a" = ?', {'-ident' => 'b'}], 'right statement';
+is_deeply [$sql->update('t', {a => {-lower => 'X'}})], ['UPDATE "t" SET "a" = ?', {'-lower' => 'X'}], 'right statement';
+is_deeply [$sql->update('t', {a => {b => 1}})],        ['UPDATE "t" SET "a" = ?', {'b' => 1}],        'right statement';
 is_deeply [$sql->update('t', {a => {-lower => 'x', -upper => 'y'}})],
-  ['UPDATE "t" SET "a" = ( LOWER(?) AND UPPER(?) )', 'x', 'y'], 'right statement';
-is_deeply [$sql->update('t', {a => {-and => [-lower => 'x', -upper => 'y'], -coalesce => [1, 2]}})],
-  ['UPDATE "t" SET "a" = ( ( LOWER(?) AND UPPER(?) ) AND COALESCE(?, ?) )', 'x', 'y', 1, 2], 'right statement';
-eval { $sql->update('t', {a => {-nest => undef, -like => 'x'}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Expressions with empty parts are not supported here', 'right error';
-eval { $sql->update('t', {a => {-or => {}, -lower => 'x', -upper => 'y'}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Expressions with empty parts are not supported here', 'right error';
-eval { $sql->update('t', {a => {-and => [], -lower => 'x'}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Expressions with empty parts are not supported here', 'right error';
-eval { $sql->update('t', {a => {-and => [-lower => 'x', []]}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Expressions with empty parts are not supported here', 'right error';
-eval { $sql->update('t', {a => {-nest => undef}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Undef and empty expressions are not supported as operands', 'right error';
-eval { $sql->update('t', {a => {-or => [-nest => undef, -lower => 'x']}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Expressions with empty parts are not supported here', 'right error';
-eval { $sql->update('t', {a => {}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Empty hashes are not supported as values', 'right error';
+  ['UPDATE "t" SET "a" = ?', {'-lower' => 'x', '-upper' => 'y'}], 'right statement';
+is_deeply [$sql->update('t', {a => {-json => 1, b => 2}})], ['UPDATE "t" SET "a" = ?', {'-json' => 1, 'b' => 2}],
+  'right statement';
+is_deeply [$sql->update('t', {a => {}})],               ['UPDATE "t" SET "a" = ?', {}],               'right statement';
+is_deeply [$sql->update('t', {a => []})],               ['UPDATE "t" SET "a" = ?', []],               'right statement';
 is_deeply [$sql->update('t', {a => bless([], 'Foo')})], ['UPDATE "t" SET "a" = ?', bless([], 'Foo')], 'right statement';
 is_deeply [$sql->update('t', {'t.a' => 1})],            ['UPDATE "t" SET "t"."a" = ?', 1],            'right statement';
 is_deeply [$sql->update('t', {-a    => 1})],            ['UPDATE "t" SET "-a" = ?',    1],            'right statement';

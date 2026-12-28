@@ -6,7 +6,7 @@ use Test::More;
 # SQL::Abstract::Pg and SQL::Abstract::XS with the same options (xt/lib/SQLAXSShim.pm), and has to be the same or
 # rejected here.
 #
-#   TEST_UPSTREAM=/path/to/SQL-Abstract-2.000001 prove -b xt/upstream.t
+#   TEST_UPSTREAM=/path/to/SQL-Abstract-2.000004 prove -b xt/upstream.t
 plan skip_all => 'set TEST_UPSTREAM to an unpacked SQL::Abstract distribution'
   unless $ENV{TEST_UPSTREAM} && -d "$ENV{TEST_UPSTREAM}/t";
 plan skip_all => 'SQL::Abstract::Pg required' unless eval 'use SQL::Abstract::Pg; 1';

@@ -17,11 +17,10 @@ for my $set (@{$corpus->{sets}}) {
   my $name
     = '(' . join(', ', map { ref $_ eq 'ARRAY' ? "[@$_]" : ref $_ ? '{' . join(', ', %$_) . '}' : $_ } @$set) . ')';
   my %set = ref $set->[0] ? %{$set->[0]} : @$set;
-  my ($pg, $xs) = (SQL::Abstract::Pg->new(@$set), SQL::Abstract::XS->new(@$set));
-  my $failed = 0;
 
-  # Known SQL::Abstract bug: without name_sep it still splits names on "." and joins the quoted parts with nothing
-  my $no_sep = !$set{name_sep} && $set{quote_char};
+  # Arrays are always bind values here, see "DIFFERENCES" in the documentation
+  my ($pg, $xs) = (SQL::Abstract::Pg->new(%set, array_datatypes => 1), SQL::Abstract::XS->new(@$set));
+  my $failed = 0;
 
   for my $section (@{(do "$FindBin::Bin/corpus.pl")->{sections}}) {
     for my $case (@{$section->[1]}) {
@@ -42,7 +41,14 @@ for my $set (@{$corpus->{sets}}) {
           diag "rejected only by SQL::Abstract::XS: $xs_error\nSQL::Abstract::Pg: $want[0]";
           next;
         }
-        next if $tag eq 'fixed' || ($no_sep && $code =~ /\./);
+        next if $tag eq 'fixed';
+
+        # SQL::Abstract 2.000004 binds {-json => ...} in values before SQL::Abstract::Pg 1.02 gets to see it, so
+        # {-json => ...} and {json => ...} are the same bind value here
+        for (@got, @want) {
+          my $value = ref $_ eq 'ARRAY' && @$_ == 2 ? $_->[1] : $_;
+          $_ = {json => $value->{-json}} if ref $value eq 'HASH' && keys %$value == 1 && exists $value->{-json};
+        }
         next if is_deeply \@got, \@want, "$name $code ($context)";
         $failed++;
         diag "SQL::Abstract::Pg died: $pg_error" if $pg_error;

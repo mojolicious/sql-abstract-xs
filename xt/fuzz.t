@@ -23,7 +23,7 @@ for my $seed (1 .. 6) {
   my $fuzz   = SQLAXSFuzz->new($seed);
   my @set    = @{$sets[$seed % @sets]};
   my $sql    = SQL::Abstract::XS->new(@set);
-  my $arrays = @set && $set[0] eq 'array_datatypes';
+  my $quoted = grep { $_ eq '"' } @set;
   my ($generated, $rejected, @failed) = (0, 0);
   for (1 .. 1500) {
     my $code   = $fuzz->call;
@@ -45,9 +45,8 @@ for my $seed (1 .. 6) {
     my $same = ref $first[0] || ($first[0] // '') eq ($second[0] // '');
     push @failed, "$code: $first[0]" unless !$again && @first == @second && $same;
 
-    # Without array_datatypes arrays are literal SQL with values, and the random ones do not match. Question marks
-    # in quoted names are not placeholders.
-    next if $code =~ /^values/ || !$arrays;
+    # Question marks in names are not placeholders, and only names in double quotes can be told apart here
+    next if $code =~ /^values/ || !$quoted;
     my $placeholders = () = $first[0] =~ s/"[^"]*"//gr =~ /\?/g;
     push @failed, "$code: $first[0] ($placeholders placeholders)" unless $placeholders == $#first;
   }

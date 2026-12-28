@@ -1,7 +1,6 @@
 /* Copyright (C) 2026, Sebastian Riedel.
  *
- * This program is free software, you can redistribute it and/or modify it under the terms of the Artistic License
- * version 2.0. */
+ * This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself. */
 
 #ifndef SQLAXS_H
 #define SQLAXS_H

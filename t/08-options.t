@@ -86,27 +86,28 @@ subtest q{new(name_sep => '.', quote_char => '"', logic => 'and', cmp => 'like')
     ],
     'right statement';
   is_deeply [$sql->insert('t', {a => 1, b => [1, 2], d => undef})],
-    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, 1, ?)', 1, 2, undef], 'right statement';
+    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, ?, ?)', 1, [1, 2], undef], 'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', 1, 2]})], ['INSERT INTO "t" ("c") VALUES (? + ?)', 1, 2],
     'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', [c => 1], [c => 2]]})],
     ['INSERT INTO "t" ("c") VALUES (? + ?)', ['c', 1], ['c', 2]], 'right statement';
   is_deeply [$sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'})],
-    ['INSERT INTO "t" ("a") VALUES (1)  ON CONFLICT ("a") DO UPDATE SET "a" = 3 RETURNING "id"', 2], 'right statement';
-  is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
-    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, 2)', 1], 'right statement';
-  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, 2)', 1], 'right statement';
-  is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
-    ['UPDATE "t" SET "a" = 1, "c" = ? WHERE ( "id" LIKE ? AND "id" LIKE ? ) RETURNING *', 2, {'json' => [1]}, 1, 2],
+    ['INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ? RETURNING "id"', [1, 2], [3]],
     'right statement';
+  is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
+    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, ?)', 1, [2]], 'right statement';
+  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, ?)', 1, [2]], 'right statement';
+  is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
+    ['UPDATE "t" SET "a" = ?, "c" = ? WHERE ( "id" LIKE ? AND "id" LIKE ? ) RETURNING *', [1, 2], {'json' => [1]}, 1,
+    2], 'right statement';
   is_deeply [$sql->update('t', {b => \['? + 1', [b => 1]]}, {id => 1})],
     ['UPDATE "t" SET "b" = ? + 1 WHERE "id" LIKE ?', ['b', 1], 1], 'right statement';
   is_deeply [$sql->delete('t', [a => 1, b => {-in => [1, 2]}])],
     ['DELETE FROM "t" WHERE ( "a" LIKE ? AND "b" IN ( ?, ? ) )', 1, 1, 2], 'right statement';
   is_deeply [$sql->where({a => 1, b => [1, 2]}, {-desc => 'a'})],
     [' WHERE ( ( "a" LIKE ? AND ( "b" LIKE ? AND "b" LIKE ? ) ) ) ORDER BY "a" DESC', 1, 1, 2], 'right statement';
-  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, 2],     'right statement';
-  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]], 'right statement';
+  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, [1, 2]], 'right statement';
+  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]],  'right statement';
 };
 
 subtest q{new(name_sep => '.', quote_char => '"', logic => 'AND', cmp => 'NOT LIKE', case => 'lower')} => sub {
@@ -203,20 +204,21 @@ subtest q{new(name_sep => '.', quote_char => '"', logic => 'AND', cmp => 'NOT LI
     ],
     'right statement';
   is_deeply [$sql->insert('t', {a => 1, b => [1, 2], d => undef})],
-    ['insert into "t" ("a", "b", "d") values (?, 1, ?)', 1, 2, undef], 'right statement';
+    ['insert into "t" ("a", "b", "d") values (?, ?, ?)', 1, [1, 2], undef], 'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', 1, 2]})], ['insert into "t" ("c") values (? + ?)', 1, 2],
     'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', [c => 1], [c => 2]]})],
     ['insert into "t" ("c") values (? + ?)', ['c', 1], ['c', 2]], 'right statement';
   is_deeply [$sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'})],
-    ['insert into "t" ("a") values (1)  on conflict ("a") do update set "a" = 3 returning "id"', 2], 'right statement';
+    ['insert into "t" ("a") values (?)  on conflict ("a") do update set "a" = ? returning "id"', [1, 2], [3]],
+    'right statement';
   is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
-    ['insert into "t" ("a", "b") values (?, default), (default, 2)', 1], 'right statement';
-  is_deeply [$sql->insert('t', [1, [2]])], ['insert into "t" values (?, 2)', 1], 'right statement';
+    ['insert into "t" ("a", "b") values (?, default), (default, ?)', 1, [2]], 'right statement';
+  is_deeply [$sql->insert('t', [1, [2]])], ['insert into "t" values (?, ?)', 1, [2]], 'right statement';
   is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
     [
-    'update "t" set "a" = 1, "c" = ? where ( "id" not like ? and "id" not like ? ) returning *',
-    2, {'json' => [1]},
+    'update "t" set "a" = ?, "c" = ? where ( "id" not like ? and "id" not like ? ) returning *',
+    [1, 2], {'json' => [1]},
     1, 2
     ],
     'right statement';
@@ -227,8 +229,8 @@ subtest q{new(name_sep => '.', quote_char => '"', logic => 'AND', cmp => 'NOT LI
   is_deeply [$sql->where({a => 1, b => [1, 2]}, {-desc => 'a'})],
     [' where ( ( "a" not like ? and ( "b" not like ? and "b" not like ? ) ) ) order by "a" desc', 1, 1, 2],
     'right statement';
-  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, 2],     'right statement';
-  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]], 'right statement';
+  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, [1, 2]], 'right statement';
+  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]],  'right statement';
 };
 
 subtest q{new(name_sep => '.', quote_char => '"', logic => 'or', cmp => '!=')} => sub {
@@ -309,18 +311,19 @@ subtest q{new(name_sep => '.', quote_char => '"', logic => 'or', cmp => '!=')} =
     ],
     'right statement';
   is_deeply [$sql->insert('t', {a => 1, b => [1, 2], d => undef})],
-    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, 1, ?)', 1, 2, undef], 'right statement';
+    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, ?, ?)', 1, [1, 2], undef], 'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', 1, 2]})], ['INSERT INTO "t" ("c") VALUES (? + ?)', 1, 2],
     'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', [c => 1], [c => 2]]})],
     ['INSERT INTO "t" ("c") VALUES (? + ?)', ['c', 1], ['c', 2]], 'right statement';
   is_deeply [$sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'})],
-    ['INSERT INTO "t" ("a") VALUES (1)  ON CONFLICT ("a") DO UPDATE SET "a" = 3 RETURNING "id"', 2], 'right statement';
+    ['INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ? RETURNING "id"', [1, 2], [3]],
+    'right statement';
   is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
-    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, 2)', 1], 'right statement';
-  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, 2)', 1], 'right statement';
+    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, ?)', 1, [2]], 'right statement';
+  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, ?)', 1, [2]], 'right statement';
   is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
-    ['UPDATE "t" SET "a" = 1, "c" = ? WHERE ( "id" != ? OR "id" != ? ) RETURNING *', 2, {'json' => [1]}, 1, 2],
+    ['UPDATE "t" SET "a" = ?, "c" = ? WHERE ( "id" != ? OR "id" != ? ) RETURNING *', [1, 2], {'json' => [1]}, 1, 2],
     'right statement';
   is_deeply [$sql->update('t', {b => \['? + 1', [b => 1]]}, {id => 1})],
     ['UPDATE "t" SET "b" = ? + 1 WHERE "id" != ?', ['b', 1], 1], 'right statement';
@@ -328,8 +331,8 @@ subtest q{new(name_sep => '.', quote_char => '"', logic => 'or', cmp => '!=')} =
     ['DELETE FROM "t" WHERE ( "a" != ? OR "b" IN ( ?, ? ) )', 1, 1, 2], 'right statement';
   is_deeply [$sql->where({a => 1, b => [1, 2]}, {-desc => 'a'})],
     [' WHERE ( ( "a" != ? AND ( "b" != ? OR "b" != ? ) ) ) ORDER BY "a" DESC', 1, 1, 2], 'right statement';
-  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, 2],     'right statement';
-  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]], 'right statement';
+  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, [1, 2]], 'right statement';
+  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]],  'right statement';
 };
 
 subtest q{new(name_sep => '.', quote_char => '"', cmp => '<', bindtype => 'normal')} => sub {
@@ -407,18 +410,19 @@ subtest q{new(name_sep => '.', quote_char => '"', cmp => '<', bindtype => 'norma
     ],
     'right statement';
   is_deeply [$sql->insert('t', {a => 1, b => [1, 2], d => undef})],
-    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, 1, ?)', 1, 2, undef], 'right statement';
+    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, ?, ?)', 1, [1, 2], undef], 'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', 1, 2]})], ['INSERT INTO "t" ("c") VALUES (? + ?)', 1, 2],
     'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', [c => 1], [c => 2]]})],
     ['INSERT INTO "t" ("c") VALUES (? + ?)', ['c', 1], ['c', 2]], 'right statement';
   is_deeply [$sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'})],
-    ['INSERT INTO "t" ("a") VALUES (1)  ON CONFLICT ("a") DO UPDATE SET "a" = 3 RETURNING "id"', 2], 'right statement';
+    ['INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ? RETURNING "id"', [1, 2], [3]],
+    'right statement';
   is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
-    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, 2)', 1], 'right statement';
-  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, 2)', 1], 'right statement';
+    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, ?)', 1, [2]], 'right statement';
+  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, ?)', 1, [2]], 'right statement';
   is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
-    ['UPDATE "t" SET "a" = 1, "c" = ? WHERE ( "id" < ? OR "id" < ? ) RETURNING *', 2, {'json' => [1]}, 1, 2],
+    ['UPDATE "t" SET "a" = ?, "c" = ? WHERE ( "id" < ? OR "id" < ? ) RETURNING *', [1, 2], {'json' => [1]}, 1, 2],
     'right statement';
   is_deeply [$sql->update('t', {b => \['? + 1', [b => 1]]}, {id => 1})],
     ['UPDATE "t" SET "b" = ? + 1 WHERE "id" < ?', ['b', 1], 1], 'right statement';
@@ -426,8 +430,8 @@ subtest q{new(name_sep => '.', quote_char => '"', cmp => '<', bindtype => 'norma
     ['DELETE FROM "t" WHERE ( "a" < ? OR "b" IN ( ?, ? ) )', 1, 1, 2], 'right statement';
   is_deeply [$sql->where({a => 1, b => [1, 2]}, {-desc => 'a'})],
     [' WHERE ( ( "a" < ? AND ( "b" < ? OR "b" < ? ) ) ) ORDER BY "a" DESC', 1, 1, 2], 'right statement';
-  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, 2],     'right statement';
-  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]], 'right statement';
+  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, [1, 2]], 'right statement';
+  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]],  'right statement';
 };
 
 subtest q{new(name_sep => '.', quote_char => '"', sqltrue => 'TRUE', sqlfalse => 'FALSE')} => sub {
@@ -505,18 +509,19 @@ subtest q{new(name_sep => '.', quote_char => '"', sqltrue => 'TRUE', sqlfalse =>
     ],
     'right statement';
   is_deeply [$sql->insert('t', {a => 1, b => [1, 2], d => undef})],
-    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, 1, ?)', 1, 2, undef], 'right statement';
+    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, ?, ?)', 1, [1, 2], undef], 'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', 1, 2]})], ['INSERT INTO "t" ("c") VALUES (? + ?)', 1, 2],
     'right statement';
   is_deeply [$sql->insert('t', {c => \['? + ?', [c => 1], [c => 2]]})],
     ['INSERT INTO "t" ("c") VALUES (? + ?)', ['c', 1], ['c', 2]], 'right statement';
   is_deeply [$sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'})],
-    ['INSERT INTO "t" ("a") VALUES (1)  ON CONFLICT ("a") DO UPDATE SET "a" = 3 RETURNING "id"', 2], 'right statement';
+    ['INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ? RETURNING "id"', [1, 2], [3]],
+    'right statement';
   is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
-    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, 2)', 1], 'right statement';
-  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, 2)', 1], 'right statement';
+    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, ?)', 1, [2]], 'right statement';
+  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, ?)', 1, [2]], 'right statement';
   is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
-    ['UPDATE "t" SET "a" = 1, "c" = ? WHERE ( "id" = ? OR "id" = ? ) RETURNING *', 2, {'json' => [1]}, 1, 2],
+    ['UPDATE "t" SET "a" = ?, "c" = ? WHERE ( "id" = ? OR "id" = ? ) RETURNING *', [1, 2], {'json' => [1]}, 1, 2],
     'right statement';
   is_deeply [$sql->update('t', {b => \['? + 1', [b => 1]]}, {id => 1})],
     ['UPDATE "t" SET "b" = ? + 1 WHERE "id" = ?', ['b', 1], 1], 'right statement';
@@ -524,8 +529,8 @@ subtest q{new(name_sep => '.', quote_char => '"', sqltrue => 'TRUE', sqlfalse =>
     ['DELETE FROM "t" WHERE ( "a" = ? OR "b" IN ( ?, ? ) )', 1, 1, 2], 'right statement';
   is_deeply [$sql->where({a => 1, b => [1, 2]}, {-desc => 'a'})],
     [' WHERE ( ( "a" = ? AND ( "b" = ? OR "b" = ? ) ) ) ORDER BY "a" DESC', 1, 1, 2], 'right statement';
-  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, 2],     'right statement';
-  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]], 'right statement';
+  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [1, [1, 2]], 'right statement';
+  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]],  'right statement';
 };
 
 subtest q{new(name_sep => '.', quote_char => '"', bindtype => 'columns')} => sub {
@@ -620,23 +625,32 @@ subtest q{new(name_sep => '.', quote_char => '"', bindtype => 'columns')} => sub
     ['a', 1], ['b', 2]
     ],
     'right statement';
-  eval { $sql->insert('t', {a => 1, b => [1, 2], d => undef}) };
-  is $@ =~ s/ at \S+ line \d+\.\n//r, 'bindtype \'columns\' selected, you need to pass: [column_name => bind_value]',
-    'right error';
+  is_deeply [$sql->insert('t', {a => 1, b => [1, 2], d => undef})],
+    ['INSERT INTO "t" ("a", "b", "d") VALUES (?, ?, ?)', ['a', 1], ['b', [1, 2]], ['d', undef]], 'right statement';
   eval { $sql->insert('t', {c => \['? + ?', 1, 2]}) };
   is $@ =~ s/ at \S+ line \d+\.\n//r, 'bindtype \'columns\' selected, you need to pass: [column_name => bind_value]',
     'right error';
   is_deeply [$sql->insert('t', {c => \['? + ?', [c => 1], [c => 2]]})],
     ['INSERT INTO "t" ("c") VALUES (? + ?)', ['c', 1], ['c', 2]], 'right statement';
-  eval { $sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'}) };
-  is $@ =~ s/ at \S+ line \d+\.\n//r, 'bindtype \'columns\' selected, you need to pass: [column_name => bind_value]',
-    'right error';
+  is_deeply [$sql->insert('t', {a => [1, 2]}, {on_conflict => [a => {a => [3]}], returning => 'id'})],
+    [
+    'INSERT INTO "t" ("a") VALUES (?)  ON CONFLICT ("a") DO UPDATE SET "a" = ? RETURNING "id"',
+    ['a', [1, 2]],
+    ['a', [3]]
+    ],
+    'right statement';
   is_deeply [$sql->insert('t', [{a => 1}, {b => [2]}])],
-    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, 2)', ['a', 1]], 'right statement';
-  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, 2)', [undef, 1]], 'right statement';
-  eval { $sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'}) };
-  is $@ =~ s/ at \S+ line \d+\.\n//r, 'bindtype \'columns\' selected, you need to pass: [column_name => bind_value]',
-    'right error';
+    ['INSERT INTO "t" ("a", "b") VALUES (?, DEFAULT), (DEFAULT, ?)', ['a', 1], ['b', [2]]], 'right statement';
+  is_deeply [$sql->insert('t', [1, [2]])], ['INSERT INTO "t" VALUES (?, ?)', [undef, 1], [undef, [2]]],
+    'right statement';
+  is_deeply [$sql->update('t', {a => [1, 2], c => {-json => [1]}}, {id => [1, 2]}, {returning => '*'})],
+    [
+    'UPDATE "t" SET "a" = ?, "c" = ? WHERE ( "id" = ? OR "id" = ? ) RETURNING *',
+    ['a', [1, 2]],
+    {'json' => [1]},
+    ['id', 1], ['id', 2]
+    ],
+    'right statement';
   is_deeply [$sql->update('t', {b => \['? + 1', [b => 1]]}, {id => 1})],
     ['UPDATE "t" SET "b" = ? + 1 WHERE "id" = ?', ['b', 1], ['id', 1]], 'right statement';
   is_deeply [$sql->delete('t', [a => 1, b => {-in => [1, 2]}])],
@@ -644,10 +658,8 @@ subtest q{new(name_sep => '.', quote_char => '"', bindtype => 'columns')} => sub
   is_deeply [$sql->where({a => 1, b => [1, 2]}, {-desc => 'a'})],
     [' WHERE ( ( "a" = ? AND ( "b" = ? OR "b" = ? ) ) ) ORDER BY "a" DESC', ['a', 1], ['b', 1], ['b', 2]],
     'right statement';
-  eval { $sql->values({a => 1, b => [1, 2]}) };
-  is $@ =~ s/ at \S+ line \d+\.\n//r, 'bindtype \'columns\' selected, you need to pass: [column_name => bind_value]',
-    'right error';
-  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]], 'right statement';
+  is_deeply [$sql->values({a => 1, b => [1, 2]})],   [['a', 1], ['b', [1, 2]]], 'right statement';
+  is_deeply [$sql->values({c => \['?', [c => 1]]})], [['c', 1]],                'right statement';
 };
 
 subtest q{new(array_datatypes => 1, name_sep => '.', quote_char => '"', bindtype => 'columns', case => 'lower')} =>

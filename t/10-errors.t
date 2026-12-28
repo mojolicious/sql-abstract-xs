@@ -62,6 +62,9 @@ subtest 'Option values' => sub {
   error_like sub { $class->new(logic      => 'xor') },   qr/^Option "logic" must be "and" or "or" at/,        'logic';
   error_like sub { $class->new(bindtype   => 'rows') }, qr/^Option "bindtype" must be "normal" or "columns" at/,
     'bindtype';
+  error_like sub { $class->new(array_datatypes => 0) }, qr/^Option "array_datatypes" cannot be turned off, arrays/,
+    'array_datatypes';
+  error_like sub { $class->new({array_datatypes => ''}) }, qr/^Option "array_datatypes" cannot be turned off/, 'empty';
   error_like sub { $class->new(cmp => 'in') },       qr/^Option "cmp" does not support this operator at/, 'in';
   error_like sub { $class->new(cmp => '-between') }, qr/^Option "cmp" does not support this operator at/, 'between';
   error_like sub { $class->new(cmp => '-and') },     qr/^Option "cmp" does not support this operator at/, 'and';
@@ -69,7 +72,7 @@ subtest 'Option values' => sub {
 };
 
 subtest 'Options that are not set' => sub {
-  my @false = (quote_char => undef, escape_char => undef, name_sep => '', case => 0, array_datatypes => 0);
+  my @false = (quote_char => undef, escape_char => undef, name_sep => '', case => 0, array_datatypes => undef);
   push @false, cmp => undef, logic => undef, bindtype => '', sqltrue => undef, sqlfalse => '';
   is_deeply [$class->new(@false)->select('a.b', '*', {c => [1, 2], d => {-in => []}})],
     ['SELECT * FROM a.b WHERE ( ( c = ? OR c = ? ) AND 0=1 )', 1, 2], 'false values are defaults';

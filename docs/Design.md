@@ -5,7 +5,7 @@ it is and what has to stay true.
 
 ## Goals
 
-1. Generate the SQL of `SQL::Abstract::Pg` 1.02 on `SQL::Abstract` 2.000001, byte for byte, for everything both accept.
+1. Generate the SQL of `SQL::Abstract::Pg` 1.02 on `SQL::Abstract` 2.000004, byte for byte, for everything both accept.
 2. Be so fast that generating SQL stops being a cost.
 3. Never crash, hang, leak or run code, whatever the input is.
 4. Keep working for a very long time without maintenance.
@@ -42,10 +42,15 @@ Groups over a hash with more than one key write `( ` first and take it back if n
 over an array only get parentheses for more than one part, which they cannot know up front, so they move what they
 wrote to make room for the `( ` (`array_group`).
 
-**The original expands some operands twice**, the values of an `UPDATE` and both sides of a `BETWEEN`. An expression
-with an empty part does not survive that (`{-or => {}, -lower => 'x'}` works in a `WHERE` and dies there). `c->whole`
-is set for those operands and turns an empty part into an error (`operand_whole`). Random testing found this, not
-reading the code, which is the reason to run `xt/random.t` with new seeds after every change.
+**The original expands some operands twice**, both sides of a `BETWEEN`. An expression with an empty part does not
+survive that (`{-or => {}, -lower => 'x'}` works in a `WHERE` and dies there). `c->whole` is set for those operands
+and turns an empty part into an error (`operand_whole`). Random testing found this, not reading the code, which is the
+reason to run `xt/random.t` with new seeds after every change.
+
+**Values of `INSERT` and `UPDATE` are data** (`push_data`). Arrays and hashes are bind values and nobody looks inside
+of them, so a decoded JSON document cannot become SQL. This is what SQL::Abstract does since 2.000004 (CVE-2026-121265
+and CVE-2026-159183), and here it cannot be turned off. The only hashes that are taken apart have exactly one key,
+`-json` or `-value`. Do not add more: every key that means something there is one that data from outside can use.
 
 **Positions in the buffer are remembered everywhere.** So the buffer never changes its encoding once something has
 been written to it. See "Bytes and characters".
@@ -148,6 +153,8 @@ finds out immediately. Different SQL is found out in production.
 
 - `xt/differential.t` runs each with every set of options through both modules. The results have to be identical, or
   both have to reject it, or the line is marked `## strict` (we reject) or `## fixed` (we differ on purpose).
+  Both tests read `{-json => ...}` and `{json => ...}` as the same bind value, because SQL::Abstract::Pg 1.02 does not
+  get to see `-json` in values with SQL::Abstract 2.000004. That can go once SQL::Abstract::Pg handles it again.
 - `xt/pin.pl` writes the results to `t/01` to `t/09` as literal SQL, so the distribution tests the same statements
   without needing the original. Run it after `xt/differential.t` has passed, and read the diff.
 - `xt/random.t` generates random statements (`xt/lib/SQLAXSFuzz.pm`) and compares the two modules. A failure prints the
@@ -171,7 +178,7 @@ Two things to know before running random or hostile input:
   use too much memory or time. Keep it that way.
 
 Before a release, also build with `-fsanitize=address,undefined` and with `--coverage`, and run `t/` and `xt/` with
-both. Coverage of `sqlaxs.c` was 100% of lines for 0.01. `xt/leak.t` is also the workload for a leak checker:
+both. Coverage of `sqlaxs.c` was 100% of lines for 1.00. `xt/leak.t` is also the workload for a leak checker:
 `valgrind --leak-check=full perl -Mblib xt/leak.t`, or on macOS `leaks --atExit -- perl -Mblib xt/leak.t` with a copy
 of perl that is signed with the `get-task-allow` entitlement. `TEST_ROUNDS=3` keeps that short.
 

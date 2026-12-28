@@ -2,14 +2,13 @@ package SQL::Abstract::XS;
 
 # Copyright (C) 2026, Sebastian Riedel.
 #
-# This program is free software, you can redistribute it and/or modify it under the terms of the Artistic License
-# version 2.0.
+# This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself.
 
 use 5.016;
 use strict;
 use warnings;
 
-our $VERSION = '0.01';
+our $VERSION = '1.00';
 
 require XSLoader;
 XSLoader::load('SQL::Abstract::XS', $VERSION);
@@ -62,7 +61,7 @@ The first line is the average of eight typical statements, the other two are who
 PostgreSQL server. See L</"PERFORMANCE">.
 
 For everything both modules accept, the SQL and the bind values are exactly the same as those of L<SQL::Abstract::Pg>
-1.02 with L<SQL::Abstract> 2.000001, down to the whitespace. What they do not have in common:
+1.02 with L<SQL::Abstract> 2.000004, down to the whitespace. What they do not have in common:
 
 =over 2
 
@@ -104,7 +103,8 @@ UPDATE> and the C<-json> operator of L<Mojo::Pg> are not.
 
 =head1 OPTIONS
 
-L</"new"> takes these options, all of them optional. Options that are C<undef>, C<0> or an empty string are not set.
+L</"new"> takes these options, all of them optional. Options that are C<undef> are not set, and neither are those that
+are C<0> or an empty string, unless it says otherwise below.
 
 =head2 array_datatypes
 
@@ -113,8 +113,9 @@ L</"new"> takes these options, all of them optional. Options that are C<undef>, 
   # "INSERT INTO users (roles) VALUES (?)", ['admin', 'editor']
   $sql->insert('users', {roles => ['admin', 'editor']});
 
-Array references in L</"insert"> and L</"update"> are values, for databases with array types like PostgreSQL. Without
-this option they are literal SQL followed by its values, as in C<['lower(?)', 'SRI']>.
+Array references in L</"insert"> and L</"update"> are values, for databases with array types like PostgreSQL. They
+always are, the option only exists so that the options of L<Mojo::Pg> can be used as they are. Turning it off with
+C<0> or an empty string is an error.
 
 =head2 bindtype
 
@@ -171,8 +172,13 @@ How conditions in an array are combined, C<and> or C<or>, defaults to C<or>.
   # 'SELECT "users"."name" FROM "public"."users"'
   $sql->select('public.users', ['users.name']);
 
-Separator between the parts of a name, which are quoted one by one. Without it a name is quoted as a whole, and
-columns in joins are not recognized as coming with their table.
+Separator between the parts of a name, which are quoted one by one. Without it names are split at dots, but columns
+in joins are not recognized as coming with their table. With an empty string a name is quoted as a whole.
+
+  my $whole = SQL::Abstract::XS->new(name_sep => '', quote_char => '"');
+
+  # 'SELECT * FROM "odd.name"'
+  $whole->select('odd.name');
 
 =head2 quote_char
 
@@ -260,6 +266,11 @@ The last argument is what to order by, or a hash with these options, all of them
 Generate an C<INSERT> statement for a hash of column names and values, an array of values for all columns in the
 order of the table, or an array of hashes for many rows at once.
 
+Whatever a value is, a string, a number, C<undef>, an object, an array or a hash, it is a bind value and never SQL. So
+data that comes from somewhere else, like decoded JSON, can be inserted as it is. There are three exceptions:
+references to literal SQL (C<\'now()'> and C<\['lower(?)', $name]>), C<{-json =E<gt> $value}> for L<Mojo::Pg>, which
+becomes C<{json =E<gt> $value}>, and C<{-value =E<gt> $value}>, which becomes C<$value>.
+
   # "INSERT INTO users (email, name) VALUES (?, ?), (?, DEFAULT)", 'sri@example.com', 'sri', 'jan@example.com'
   $sql->insert('users', [{name => 'sri', email => 'sri@example.com'}, {email => 'jan@example.com'}]);
 
@@ -274,7 +285,7 @@ These options are available:
   my ($stmt, @bind) = $sql->update($table, \%values, $where);
   my ($stmt, @bind) = $sql->update($table, \%values, $where, \%options);
 
-Generate an C<UPDATE> statement. The only option is C<returning>.
+Generate an C<UPDATE> statement. Values are what they are for L</"insert">, and the only option is C<returning>.
 
   # "UPDATE users SET logins = logins + 1, seen = now() WHERE id = ? RETURNING logins", 23
   $sql->update('users', {logins => \'logins + 1', seen => \'now()'}, {id => 23}, {returning => 'logins'});
@@ -329,6 +340,8 @@ these names can still be called with C<-func>.
 =item * Function names that end with a digit as operators. L<SQL::Abstract> turns C<-md5> into C<MD(?)>. Use
 C<-func =E<gt> ['md5', ...]>.
 
+=item * C<undef> in the lists of C<-in> and C<-not_in>, which the original turns into a comparison with C<NULL>.
+
 =back
 
 An error here, quietly something else in the original:
@@ -353,8 +366,7 @@ L</"insert"> and L</"update"> without values.
 joins after a table that is literal SQL unless both columns come with their table, and join types that do not look
 like C<-left>.
 
-=item * Hashes that are not an operator as values in L</"update">, expressions with empty parts as values in
-L</"update"> and for C<-between>, and column names that start with a dash in L</"insert">.
+=item * Expressions with empty parts for C<-between>, and column names that start with a dash in L</"insert">.
 
 =item * C<order_by> hashes with more than one key or keys other than C<-asc> and C<-desc>, C<undef> in a list to
 order by, and arrays nested more than two levels deep.
@@ -370,8 +382,15 @@ Different on purpose:
 
 =over 2
 
-=item * With L</"quote_char"> but without L</"name_sep"> a name is quoted as a whole. The original splits it at
-the dots and puts the parts back together without them (C<"users""id">).
+=item * Values in L</"insert"> and L</"update"> are always bind values, there is no C<hashref_expressions> option and
+L</"array_datatypes"> cannot be turned off. This is what L<SQL::Abstract> does by default since version 2.000004.
+
+=item * C<{-json =E<gt> $value}> as a value in L</"insert"> and L</"update"> becomes C<{json =E<gt> $value}>, as it
+did with older versions of L<SQL::Abstract>. With version 2.000004 L<SQL::Abstract::Pg> 1.02 does not get to see it,
+and the hash is passed on as it is.
+
+=item * An empty string for C<returning> in L</"update"> and L</"delete"> is no C<RETURNING> clause. The original
+generates C<RETURNING ""> for it with an empty L</"name_sep">.
 
 =item * Bind values of literal SQL in C<returning>, and in C<order_by> if it is in an options hash, are returned. The
 original loses them.
@@ -399,7 +418,8 @@ exception.
 
 =head1 SECURITY
 
-Values always become placeholders, never part of the statement. What ends up in the statement is:
+Values always become placeholders, never part of the statement. In L</"insert"> and L</"update"> that includes
+arrays and hashes, so no data can turn into SQL there. What ends up in the statement is:
 
 =over 2
 
@@ -489,7 +509,9 @@ Sebastian Riedel
 
 Copyright (C) 2026, Sebastian Riedel.
 
-This program is free software, you can redistribute it and/or modify it under the terms of the Artistic License
-version 2.0.
+This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself.
+
+It follows the code of L<SQL::Abstract>, which is copyright (C) 2001-2026 by Nathan Wiger and the SQL::Abstract
+contributors, and available under the same terms.
 
 =cut

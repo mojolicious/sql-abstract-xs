@@ -1,7 +1,6 @@
 # Copyright (C) 2026, Sebastian Riedel.
 #
-# This program is free software, you can redistribute it and/or modify it under the terms of the Artistic License
-# version 2.0.
+# This program is free software, you can redistribute it and/or modify it under the same terms as Perl itself.
 
 use 5.016;
 use strict;
@@ -15,7 +14,7 @@ WriteMakefile(
   VERSION_FROM     => 'lib/SQL/Abstract/XS.pm',
   ABSTRACT_FROM    => 'lib/SQL/Abstract/XS.pm',
   AUTHOR           => 'Sebastian Riedel <s@kraih.com>',
-  LICENSE          => 'artistic_2',
+  LICENSE          => 'perl_5',
   MIN_PERL_VERSION => '5.016',
 
   OBJECT => '$(BASEEXT)$(OBJ_EXT) sqlaxs$(OBJ_EXT)',
@@ -30,7 +29,7 @@ WriteMakefile(
     'meta-spec'    => {version => 2},
     dynamic_config => 0,
     resources      => {
-      license    => ['https://www.perlfoundation.org/artistic-license-20.html'],
+      license    => ['https://dev.perl.org/licenses/'],
       bugtracker => {web => 'https://github.com/mojolicious/sql-abstract-xs/issues'},
       repository => {
         type => 'git',

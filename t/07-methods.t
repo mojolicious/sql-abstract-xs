@@ -33,8 +33,9 @@ is_deeply [$sql->values({b => 1, a => undef})],    [undef, 1],                'r
 is_deeply [$sql->values({a => [1, 2]})],           [[1, 2]],                  'right statement';
 is_deeply [$sql->values({a => \'now()'})],         [],                        'right statement';
 is_deeply [$sql->values({a => \['? + ?', 1, 2]})], [1, 2],                    'right statement';
-eval { $sql->values({a => {-json => [1]}}) };
-is $@ =~ s/ at \S+ line \d+\.\n//r, 'Hashes are not supported as values here', 'right error';
+is_deeply [$sql->values({a => {-json => [1]}})],   [{'json' => [1]}],         'right statement';
+is_deeply [$sql->values({a => {-value => 1}, b => {c => 1}, d => {-lower => 'x'}, e => {}})],
+  [1, {'c' => 1}, {'-lower' => 'x'}, {}], 'right statement';
 is_deeply [$sql->values({a => bless({}, 'Foo')})], [bless({}, 'Foo')], 'right statement';
 is_deeply [$sql->values(undef)],                   [],                 'right statement';
 is_deeply [$sql->values({})],                      [],                 'right statement';

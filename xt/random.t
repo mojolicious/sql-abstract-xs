@@ -45,7 +45,7 @@ sub child {
   my ($seed, $statements) = @_;
   my $fuzz = SQLAXSFuzz->new($seed);
   my $set  = $sets[$seed % @sets];
-  my ($pg, $xs) = (SQL::Abstract::Pg->new(@$set), SQL::Abstract::XS->new(@$set));
+  my ($pg, $xs) = (SQL::Abstract::Pg->new(@$set, array_datatypes => 1), SQL::Abstract::XS->new(@$set));
   local $SIG{__WARN__} = sub { };
   require Data::Dumper;
   no warnings 'once';
@@ -66,6 +66,13 @@ sub child {
       $count{$error ? 'rejected' : 'strict'}++;
       $strict{$strict =~ s/ at \(eval.*//sr =~ s/["'].*["']/.../r}++ unless $error;
       next;
+    }
+
+    # SQL::Abstract 2.000004 binds {-json => ...} in values before SQL::Abstract::Pg 1.02 gets to see it, so
+    # {-json => ...} and {json => ...} are the same bind value here
+    for (@got, @want) {
+      my $value = ref $_ eq 'ARRAY' && @$_ == 2 ? $_->[1] : $_;
+      $_ = {json => $value->{-json}} if ref $value eq 'HASH' && keys %$value == 1 && exists $value->{-json};
     }
     if (!$error && Data::Dumper::Dumper(\@got) eq Data::Dumper::Dumper(\@want)) { $count{identical}++; next }
 

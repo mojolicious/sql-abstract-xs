@@ -79,10 +79,9 @@ subtest 'Nesting limit' => sub {
   error_like sub { $sql->select('t', '*', $where) }, $too_deep, 'nest';
   my $values = [1];
   $values = [$values] for 1 .. 200;
-  error_like sub { $sql->where({a => $values}) },                       $too_deep, 'values';
-  error_like sub { $sql->where({a => {-in => $values}}) },              $too_deep, 'values of an operator';
-  error_like sub { $sql->where({a => {'=' => {-lower => $values}}}) },  $too_deep, 'function arguments';
-  error_like sub { $sql->update('t', {a => {-coalesce => $values}}) },  $too_deep, 'update';
+  error_like sub { $sql->where({a => $values}) }, $too_deep, 'values';
+  error_like sub { $sql->where({a => {-in => $values}}) },             $too_deep, 'values of an operator';
+  error_like sub { $sql->where({a => {'=' => {-lower => $values}}}) }, $too_deep, 'function arguments';
   error_like sub { $sql->select('t', '*', undef, {having => $where}) }, $too_deep, 'having';
   my $order = ['a'];
   $order = [$order] for 1 .. 200;
@@ -90,6 +89,8 @@ subtest 'Nesting limit' => sub {
   my $deep = 1;
   $deep = [$deep] for 1 .. 1000;
   is_deeply [$sql->insert('t', {a => $deep})], ['INSERT INTO "t" ("a") VALUES (?)', $deep], 'bind values can be deep';
+  is_deeply [$sql->update('t', {a => {-coalesce => $values}})], ['UPDATE "t" SET "a" = ?', {-coalesce => $values}],
+    'hashes too';
 };
 
 subtest 'Circular structures' => sub {

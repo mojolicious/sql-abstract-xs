@@ -400,15 +400,25 @@ C<undef> is C<NULL> and literal SQL is literal SQL.
   # "INSERT INTO users (created, deleted, name, score) VALUES (now(), ?, ?, ? * 2)", undef, 'sri', 21
   $sql->insert('users', {name => 'sri', deleted => undef, created => \'now()', score => \['? * 2', 21]});
 
-Functions work like they do in conditions.
+Everything else is a value, whatever it looks like. Arrays and hashes are passed on to the database driver as they
+are, and the operators of conditions mean nothing here. That makes it safe to insert data that came from somewhere
+else. To call a function you need literal SQL.
 
-  # "INSERT INTO users (name, nickname) VALUES (LOWER(?), name)", 'SRI'
-  $sql->insert('users', {name => {-lower => 'SRI'}, nickname => {-ident => 'name'}});
+  # "INSERT INTO users (name, roles) VALUES (lower(?), ?)", 'SRI', ['admin', 'editor']
+  $sql->insert('users', {name => \['lower(?)', 'SRI'], roles => ['admin', 'editor']});
+
+  # "INSERT INTO users (name) VALUES (?)", {-lower => 'SRI'}
+  $sql->insert('users', {name => {-lower => 'SRI'}});
 
 An array has values for all columns, in the order they have in the table.
 
   # "INSERT INTO users VALUES (?, ?, now())", 'sri', 'sri@example.com'
   $sql->insert('users', ['sri', 'sri@example.com', \'now()']);
+
+And literal SQL in place of the values is the rest of the statement.
+
+  # "INSERT INTO archive SELECT * FROM users WHERE active = ?", 0
+  $sql->insert('archive', \['SELECT * FROM users WHERE active = ?', 0]);
 
 =head2 Many rows
 
@@ -467,8 +477,8 @@ L<SQL::Abstract::XS/"update"> takes a hash with the new values, and conditions.
 
 Values are what they are for L</"INSERT">.
 
-  # "UPDATE users SET deleted = ?, logins = logins + 1, name = LOWER(?), seen = now() WHERE id = ?", undef, 'SRI', 23
-  $sql->update('users', {logins => \'logins + 1', seen => \'now()', deleted => undef, name => {-lower => 'SRI'}},
+  # "UPDATE users SET deleted = ?, logins = logins + 1, name = lower(?), seen = now() WHERE id = ?", undef, 'SRI', 23
+  $sql->update('users', {logins => \'logins + 1', seen => \'now()', deleted => undef, name => \['lower(?)', 'SRI']},
     {id => 23});
 
 C<returning> is the only option.
@@ -498,36 +508,28 @@ Without conditions all rows are deleted.
 
 =head1 ARRAYS AND JSON
 
-With L<SQL::Abstract::XS/"array_datatypes"> an array is a value in L</"INSERT"> and L</"UPDATE">, for columns with an
-array type. L<Mojo::Pg> uses this option.
-
-  my $arrays = SQL::Abstract::XS->new(array_datatypes => 1);
+An array is a value in L</"INSERT"> and L</"UPDATE">, for columns with an array type.
 
   # "INSERT INTO users (name, roles) VALUES (?, ?)", 'sri', ['admin', 'editor']
-  $arrays->insert('users', {name => 'sri', roles => ['admin', 'editor']});
+  $sql->insert('users', {name => 'sri', roles => ['admin', 'editor']});
 
   # "UPDATE users SET roles = ? WHERE id = ?", ['admin'], 23
-  $arrays->update('users', {roles => ['admin']}, {id => 23});
-
-Without the option an array in these two places is literal SQL followed by its values, which is something only very
-old code should need.
-
-  # "INSERT INTO users (name) VALUES (lower(?))", 'SRI'
-  $sql->insert('users', {name => ['lower(?)', 'SRI']});
+  $sql->update('users', {roles => ['admin']}, {id => 23});
 
 In conditions an array is always a list of alternatives, and C<-value> makes it a value.
 
   # 'SELECT * FROM users WHERE roles @> ?', ['admin']
-  $arrays->select('users', '*', {roles => {'@>' => {-value => ['admin']}}});
+  $sql->select('users', '*', {roles => {'@>' => {-value => ['admin']}}});
 
 C<-json> wraps a value in a hash that L<Mojo::Pg> encodes as JSON before it is sent. Other drivers do not know what to
-do with it.
+do with it. A hash with nothing but C<-json> is the one hash that L</"INSERT"> and L</"UPDATE"> do not pass on as it
+is.
 
   # "INSERT INTO users (name, settings) VALUES (?, ?)", 'sri', {json => {theme => 'dark'}}
-  $arrays->insert('users', {name => 'sri', settings => {-json => {theme => 'dark'}}});
+  $sql->insert('users', {name => 'sri', settings => {-json => {theme => 'dark'}}});
 
   # 'SELECT * FROM users WHERE settings @> ?', {json => {theme => 'dark'}}
-  $arrays->select('users', '*', {settings => {'@>' => {-json => {theme => 'dark'}}}});
+  $sql->select('users', '*', {settings => {'@>' => {-json => {theme => 'dark'}}}});
 
 =head1 NAMES
 

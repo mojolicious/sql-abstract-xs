@@ -213,7 +213,8 @@ subtest q{new(name_sep => '.', quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
     [
-    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = caf\x{e9} WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = ? WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    ["caf\x{e9}"],
     1
     ],
     'right statement';
@@ -332,7 +333,7 @@ subtest q{new()} => sub {
     ],
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
-    ["UPDATE t SET a = caf\x{e9} WHERE ( b\x{e4} = ? OR \x{442} = 1 ) RETURNING \x{e4}", 1], 'right statement';
+    ["UPDATE t SET a = ? WHERE ( b\x{e4} = ? OR \x{442} = 1 ) RETURNING \x{e4}", ["caf\x{e9}"], 1], 'right statement';
   is_deeply [$sql->insert('t', {"b\x{e4}" => 1, "\x{442}" => 2, "z\x{e4}" => 3}, {returning => ["\x{e4}"]})],
     ["INSERT INTO t (b\x{e4}, z\x{e4}, \x{442}) VALUES (?, ?, ?)  RETURNING \x{e4}", 1, 3, 2], 'right statement';
   is_deeply [$sql->select("t\x{e4}", ["b\x{e4}"], undef, {order_by => ["c\x{e4}", "\x{442}"]})],
@@ -455,7 +456,7 @@ subtest q{new(name_sep => '.', quote_char => '`', case => 'lower')} => sub {
     ],
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
-    ["update `t` set `a` = caf\x{e9} where ( `b\x{e4}` = ? or `\x{442}` = 1 ) returning `\x{e4}`", 1],
+    ["update `t` set `a` = ? where ( `b\x{e4}` = ? or `\x{442}` = 1 ) returning `\x{e4}`", ["caf\x{e9}"], 1],
     'right statement';
   is_deeply [$sql->insert('t', {"b\x{e4}" => 1, "\x{442}" => 2, "z\x{e4}" => 3}, {returning => ["\x{e4}"]})],
     ["insert into `t` (`b\x{e4}`, `z\x{e4}`, `\x{442}`) values (?, ?, ?)  returning `\x{e4}`", 1, 3, 2],
@@ -564,7 +565,7 @@ subtest q{new(name_sep => '.', quote_char => ['[', ']'])} => sub {
     ],
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
-    ["UPDATE [t] SET [a] = caf\x{e9} WHERE ( [b\x{e4}] = ? OR [\x{442}] = 1 ) RETURNING [\x{e4}]", 1],
+    ["UPDATE [t] SET [a] = ? WHERE ( [b\x{e4}] = ? OR [\x{442}] = 1 ) RETURNING [\x{e4}]", ["caf\x{e9}"], 1],
     'right statement';
   is_deeply [$sql->insert('t', {"b\x{e4}" => 1, "\x{442}" => 2, "z\x{e4}" => 3}, {returning => ["\x{e4}"]})],
     ["INSERT INTO [t] ([b\x{e4}], [z\x{e4}], [\x{442}]) VALUES (?, ?, ?)  RETURNING [\x{e4}]", 1, 3, 2],
@@ -681,7 +682,8 @@ subtest q{new(name_sep => '.', quote_char => '"', escape_char => '\\')} => sub {
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
     [
-    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = caf\x{e9} WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = ? WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    ["caf\x{e9}"],
     1
     ],
     'right statement';
@@ -807,7 +809,8 @@ subtest q{new(name_sep => '::', quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
     [
-    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = caf\x{e9} WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = ? WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    ["caf\x{e9}"],
     1
     ],
     'right statement';
@@ -852,8 +855,8 @@ subtest q{new(name_sep => '::', quote_char => '"')} => sub {
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
 };
 
-subtest q{new(quote_char => '"')} => sub {
-  my $sql = SQL::Abstract::XS->new(quote_char => '"');
+subtest q{new(name_sep => '', quote_char => '"')} => sub {
+  my $sql = SQL::Abstract::XS->new(name_sep => '', quote_char => '"');
   is_deeply [$sql->select('t', '*', {'a"b'  => 1})], ['SELECT * FROM "t" WHERE "a""b" = ?',   1], 'right statement';
   is_deeply [$sql->select('t', '*', {'a`b'  => 1})], ['SELECT * FROM "t" WHERE "a`b" = ?',    1], 'right statement';
   is_deeply [$sql->select('t', '*', {'a]b'  => 1})], ['SELECT * FROM "t" WHERE "a]b" = ?',    1], 'right statement';
@@ -930,7 +933,8 @@ subtest q{new(quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
     [
-    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = caf\x{e9} WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = ? WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    ["caf\x{e9}"],
     1
     ],
     'right statement';
@@ -969,6 +973,133 @@ subtest q{new(quote_char => '"')} => sub {
   is_deeply [$sql->select('t', '*', undef, {order_by => 'a;b'})], ['SELECT * FROM "t"  ORDER BY "a;b"'],
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b.c;d" = "a.e")'],
+    'right statement';
+  is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
+    ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
+  is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
+};
+
+subtest q{new(quote_char => '"')} => sub {
+  my $sql = SQL::Abstract::XS->new(quote_char => '"');
+  is_deeply [$sql->select('t', '*', {'a"b'  => 1})], ['SELECT * FROM "t" WHERE "a""b" = ?',   1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a`b'  => 1})], ['SELECT * FROM "t" WHERE "a`b" = ?',    1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a]b'  => 1})], ['SELECT * FROM "t" WHERE "a]b" = ?',    1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a[b'  => 1})], ['SELECT * FROM "t" WHERE "a[b" = ?',    1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a\\b' => 1})], ['SELECT * FROM "t" WHERE "a\\b" = ?',   1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a""b' => 1})], ['SELECT * FROM "t" WHERE "a""""b" = ?', 1], 'right statement';
+  eval { $sql->select('t', '*', {'"' => 1}) };
+  is $@ =~ s/ at \S+ line \d+\.\n//r, '""" is not supported as a column name', 'right error';
+  is_deeply [$sql->select('t', '*', {'a"'    => 1})], ['SELECT * FROM "t" WHERE "a""" = ?',       1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a.b.c' => 1})], ['SELECT * FROM "t" WHERE "a"."b"."c" = ?', 1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a.*'   => 1})], ['SELECT * FROM "t" WHERE "a".* = ?',       1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a b'   => 1})], ['SELECT * FROM "t" WHERE "a b" = ?',       1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a;b'   => 1})], ['SELECT * FROM "t" WHERE "a;b" = ?',       1], 'right statement';
+  is_deeply [$sql->select('t', '*', {"a\nb"  => 1})], ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}a\x{a}b\x{22} = ?", 1],
+    'right statement';
+  is_deeply [$sql->select('t', '*', {'go x' => 1})], ['SELECT * FROM "t" WHERE "go x" = ?', 1], 'right statement';
+  is_deeply [$sql->select('t', '*', {"a\ngo x" => 1})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}a\x{a}go x\x{22} = ?", 1], 'right statement';
+  is_deeply [$sql->select('t', '*', {"a\n GO\tx" => 1})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}a\x{a} GO\x{9}x\x{22} = ?", 1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'gopher' => 1})], ['SELECT * FROM "t" WHERE "gopher" = ?',   1], 'right statement';
+  is_deeply [$sql->select('t', '*', {'a.go x' => 1})], ['SELECT * FROM "t" WHERE "a"."go x" = ?', 1], 'right statement';
+  eval { $sql->select('t', '*', {'a..b' => 1}) };
+  is $@ =~ s/ at \S+ line \d+\.\n//r, 'Identifier "a..b" has an empty part', 'right error';
+  eval { $sql->select('t', '*', {'.a' => 1}) };
+  is $@ =~ s/ at \S+ line \d+\.\n//r, 'Identifier ".a" has an empty part', 'right error';
+  eval { $sql->select('t', '*', {'a.' => 1}) };
+  is $@ =~ s/ at \S+ line \d+\.\n//r, 'Identifier "a." has an empty part', 'right error';
+  eval { $sql->select('t', '*', {'.' => 1}) };
+  is $@ =~ s/ at \S+ line \d+\.\n//r, '"." is not supported as a column name', 'right error';
+  eval { $sql->select('t', '*', {"a\0b" => 1}) };
+  is $@ =~ s/ at \S+ line \d+\.\n//r, 'Identifiers must not contain NUL bytes', 'right error';
+  is_deeply [$sql->select('t', '*', {"n\x{e4}me" => 1})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}n\x{e4}me\x{22} = ?", 1], 'right statement';
+  is_deeply [$sql->select('t', '*', {"\x{442}\x{435}" => "\x{263a}"})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}\x{442}\x{435}\x{22} = ?", "\x{263a}"], 'right statement';
+  is_deeply [$sql->select('t', '*', {"n\x{e4}me" => 1, "\x{442}\x{435}" => 2})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE ( \x{22}n\x{e4}me\x{22} = ? AND \x{22}\x{442}\x{435}\x{22} = ? )", 1, 2],
+    'right statement';
+  is_deeply [$sql->select('t', '*', {"\x{442}" => 1, "x\x{e4}" => 2, "z" => 3, "\x{e4}\x{442}" => 4, "\x{e4}x" => 5})],
+    [
+    "SELECT * FROM \x{22}t\x{22} WHERE ( \x{22}x\x{e4}\x{22} = ? AND \x{22}z\x{22} = ? AND \x{22}\x{e4}x\x{22} = ? AND \x{22}\x{e4}\x{442}\x{22} = ? AND \x{22}\x{442}\x{22} = ? )",
+    2,
+    3,
+    5,
+    4,
+    1
+    ],
+    'right statement';
+  is_deeply [$sql->select('t', '*', {"\x{e4}" => 1})], ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}\x{e4}\x{22} = ?", 1],
+    'right statement';
+  is_deeply [$sql->select('t', '*', {"a\x{e4}" => \"= '\x{442}'"})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}a\x{e4}\x{22} = '\x{442}'"], 'right statement';
+  is_deeply [$sql->select('t', '*', {a => \"= '\x{442}'", "b\x{e4}" => 1})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE ( \x{22}a\x{22} = '\x{442}' AND \x{22}b\x{e4}\x{22} = ? )", 1],
+    'right statement';
+  is_deeply [$sql->select('t', '*', [a => "caf\x{e9}", "b\x{e4}" => 1, -not => {"\x{442}" => 1}, "c\x{e4}" => 2])],
+    [
+    "SELECT * FROM \x{22}t\x{22} WHERE ( \x{22}a\x{22} = ? OR \x{22}b\x{e4}\x{22} = ? OR (NOT \x{22}\x{442}\x{22} = ?) OR \x{22}c\x{e4}\x{22} = ? )",
+    "caf\x{e9}",
+    1,
+    1,
+    2
+    ],
+    'right statement';
+  is_deeply [
+    $sql->select('t', '*', {-or => ["b\x{e4}" => 1, "c\x{e4}" => [1, 2], -and => ["\x{442}" => 1, "d\x{e4}" => 1]]})
+    ],
+    [
+    "SELECT * FROM \x{22}t\x{22} WHERE ( \x{22}b\x{e4}\x{22} = ? OR ( \x{22}c\x{e4}\x{22} = ? OR \x{22}c\x{e4}\x{22} = ? ) OR ( \x{22}\x{442}\x{22} = ? AND \x{22}d\x{e4}\x{22} = ? ) )",
+    1,
+    1,
+    2,
+    1,
+    1
+    ],
+    'right statement';
+  is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
+    [
+    "UPDATE \x{22}t\x{22} SET \x{22}a\x{22} = ? WHERE ( \x{22}b\x{e4}\x{22} = ? OR \x{22}\x{442}\x{22} = 1 ) RETURNING \x{22}\x{e4}\x{22}",
+    ["caf\x{e9}"],
+    1
+    ],
+    'right statement';
+  is_deeply [$sql->insert('t', {"b\x{e4}" => 1, "\x{442}" => 2, "z\x{e4}" => 3}, {returning => ["\x{e4}"]})],
+    [
+    "INSERT INTO \x{22}t\x{22} (\x{22}b\x{e4}\x{22}, \x{22}z\x{e4}\x{22}, \x{22}\x{442}\x{22}) VALUES (?, ?, ?)  RETURNING \x{22}\x{e4}\x{22}",
+    1,
+    3,
+    2
+    ],
+    'right statement';
+  is_deeply [$sql->select("t\x{e4}", ["b\x{e4}"], undef, {order_by => ["c\x{e4}", "\x{442}"]})],
+    ["SELECT \x{22}b\x{e4}\x{22} FROM \x{22}t\x{e4}\x{22}  ORDER BY \x{22}c\x{e4}\x{22}, \x{22}\x{442}\x{22}"],
+    'right statement';
+  is_deeply [$sql->select('t', '*', {"\x{263a}" => 1})],
+    ["SELECT * FROM \x{22}t\x{22} WHERE \x{22}\x{263a}\x{22} = ?", 1], 'right statement';
+  is_deeply [$sql->select("t\x{e4}", ["\x{442}"], {a => 1})],
+    ["SELECT \x{22}\x{442}\x{22} FROM \x{22}t\x{e4}\x{22} WHERE \x{22}a\x{22} = ?", 1], 'right statement';
+  is_deeply [$sql->select('t', "\x{442} AS x")], ["SELECT \x{442} AS x FROM \x{22}t\x{22}"], 'right statement';
+  is_deeply [$sql->select('t', ['a"b', ['c"d' => 'e"f']], {'g"h' => 1}, {order_by => 'i"j', group_by => ['k"l']})],
+    ['SELECT "a""b", "c""d" AS "e""f" FROM "t" WHERE "g""h" = ?  GROUP BY "k""l" ORDER BY "i""j"', 1],
+    'right statement';
+  is_deeply [$sql->select(['a"b', ['c"d', 'e"f' => 'g"h']])],
+    ['SELECT * FROM "a""b" JOIN "c""d" ON ("c""d"."e""f" = "a""b"."g""h")'], 'right statement';
+  is_deeply [$sql->insert('a"b', {'c"d' => 1}, {returning => 'e"f', on_conflict => ['g"h' => {'i"j' => 1}]})],
+    ['INSERT INTO "a""b" ("c""d") VALUES (?)  ON CONFLICT ("g""h") DO UPDATE SET "i""j" = ? RETURNING "e""f"', 1, 1],
+    'right statement';
+  is_deeply [$sql->update('a"b', {'c"d' => 1}, {'e"f' => 1}, {returning => ['g"h']})],
+    ['UPDATE "a""b" SET "c""d" = ? WHERE "e""f" = ? RETURNING "g""h"', 1, 1], 'right statement';
+  is_deeply [$sql->delete('a"b', {'c"d' => 1}, {returning => ['e"f']})],
+    ['DELETE FROM "a""b" WHERE "c""d" = ? RETURNING "e""f"', 1], 'right statement';
+  is_deeply [$sql->select('t', ['a;b'])], ['SELECT "a;b" FROM "t"'], 'right statement';
+  is_deeply [$sql->select('a;b')],        ['SELECT * FROM "a;b"'],   'right statement';
+  is_deeply [$sql->select('t', '*', undef, {group_by => ['a;b']})], ['SELECT * FROM "t"  GROUP BY "a;b"'],
+    'right statement';
+  is_deeply [$sql->select('t', '*', undef, {order_by => 'a;b'})], ['SELECT * FROM "t"  ORDER BY "a;b"'],
+    'right statement';
+  is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")'],
     'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
@@ -1049,7 +1180,7 @@ subtest q{new(name_sep => '.')} => sub {
     ],
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
-    ["UPDATE t SET a = caf\x{e9} WHERE ( b\x{e4} = ? OR \x{442} = 1 ) RETURNING \x{e4}", 1], 'right statement';
+    ["UPDATE t SET a = ? WHERE ( b\x{e4} = ? OR \x{442} = 1 ) RETURNING \x{e4}", ["caf\x{e9}"], 1], 'right statement';
   is_deeply [$sql->insert('t', {"b\x{e4}" => 1, "\x{442}" => 2, "z\x{e4}" => 3}, {returning => ["\x{e4}"]})],
     ["INSERT INTO t (b\x{e4}, z\x{e4}, \x{442}) VALUES (?, ?, ?)  RETURNING \x{e4}", 1, 3, 2], 'right statement';
   is_deeply [$sql->select("t\x{e4}", ["b\x{e4}"], undef, {order_by => ["c\x{e4}", "\x{442}"]})],
@@ -1173,7 +1304,7 @@ subtest q{new(escape_char => '', quote_char => '', name_sep => '.', case => 'upp
     ],
     'right statement';
   is_deeply [$sql->update('t', {a => ["caf\x{e9}"]}, ["b\x{e4}" => 1, "\x{442}" => \'= 1'], {returning => ["\x{e4}"]})],
-    ["UPDATE t SET a = caf\x{e9} WHERE ( b\x{e4} = ? OR \x{442} = 1 ) RETURNING \x{e4}", 1], 'right statement';
+    ["UPDATE t SET a = ? WHERE ( b\x{e4} = ? OR \x{442} = 1 ) RETURNING \x{e4}", ["caf\x{e9}"], 1], 'right statement';
   is_deeply [$sql->insert('t', {"b\x{e4}" => 1, "\x{442}" => 2, "z\x{e4}" => 3}, {returning => ["\x{e4}"]})],
     ["INSERT INTO t (b\x{e4}, z\x{e4}, \x{442}) VALUES (?, ?, ?)  RETURNING \x{e4}", 1, 3, 2], 'right statement';
   is_deeply [$sql->select("t\x{e4}", ["b\x{e4}"], undef, {order_by => ["c\x{e4}", "\x{442}"]})],
