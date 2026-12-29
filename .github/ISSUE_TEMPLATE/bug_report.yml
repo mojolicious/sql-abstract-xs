@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a reproducible problem with SQL::Abstract::XS
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The SQL::Abstract::XS and Perl versions, and the operating system you are using.
+      placeholder: SQL::Abstract::XS 1.xx, Perl 5.xx, Linux
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce the behavior
+      description: Please include a minimal, self-contained test case, ideally a .t test using Test::More.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I reproduced this problem myself with the latest release of SQL::Abstract::XS.
+          required: true

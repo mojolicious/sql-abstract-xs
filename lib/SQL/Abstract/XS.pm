@@ -467,6 +467,11 @@ So is data that takes more than 16 million expressions to walk, even if no SQL c
 
 All of this is tested, some of it with random statements. See F<docs/Design.md> in the distribution.
 
+Please report security issues privately through
+L<GitHub|https://github.com/mojolicious/sql-abstract-xs/security/advisories/new>, and do not use the public issue
+tracker. Reports need to be written in your own words and include a reproducer, see
+L<SECURITY.md|https://github.com/mojolicious/sql-abstract-xs/blob/main/SECURITY.md> for details.
+
 =head1 PERFORMANCE
 
 Measured with Perl 5.42, L<SQL::Abstract> 2.000004 and PostgreSQL 19 on an Apple M4 Max, with F<xt/bench.pl> and

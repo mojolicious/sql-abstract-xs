@@ -11,3 +11,4 @@ Read `docs/Design.md` before changing or auditing the C code.
 - `prove -b xt/random.t` compares random statements with the original. When looking for bugs, run new seeds
   (`TEST_SEEDS`) before reading code.
 - No dependencies outside of core, no compiler extensions, only documented `perlapi`. See "Rules that keep it working".
+- Security issues are never reported in public. Follow the [security policy](SECURITY.md) instead.
