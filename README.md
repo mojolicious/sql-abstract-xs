@@ -1,9 +1,8 @@
 # SQL::Abstract::XS
 
-Very experimental and very fast SQL generation for Perl. It generates what
-[SQL::Abstract::Pg](https://metacpan.org/pod/SQL::Abstract::Pg) generates, the module behind
-[Mojo::Pg](https://metacpan.org/pod/Mojo::Pg) and [Mojo::SQLite](https://metacpan.org/pod/Mojo::SQLite), about 250
-times faster.
+Very fast SQL generation for Perl. It generates what [SQL::Abstract::Pg](https://metacpan.org/pod/SQL::Abstract::Pg)
+generates, the module behind [Mojo::Pg](https://metacpan.org/pod/Mojo::Pg) and
+[Mojo::SQLite](https://metacpan.org/pod/Mojo::SQLite), about 250 times faster.
 
 ```perl
 use SQL::Abstract::XS;

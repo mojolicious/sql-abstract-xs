@@ -19,7 +19,7 @@ XSLoader::load('SQL::Abstract::XS', $VERSION);
 
 =head1 NAME
 
-SQL::Abstract::XS - Very experimental and very fast SQL generation
+SQL::Abstract::XS - Very fast SQL generation
 
 =head1 SYNOPSIS
 
@@ -76,8 +76,8 @@ L</"DIFFERENCES">.
 
 =back
 
-This module is B<very experimental>. It is new, and while it is tested against the original with hundreds of thousands
-of random statements, it has not seen much real use yet.
+This module is new. While it is tested against the original with hundreds of thousands of random statements, it has
+not seen much real use yet.
 
 All features are explained with examples in L<SQL::Abstract::XS::Tutorial>.
 
