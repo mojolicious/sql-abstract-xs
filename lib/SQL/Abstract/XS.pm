@@ -76,9 +76,6 @@ L</"DIFFERENCES">.
 
 =back
 
-This module is new. While it is tested against the original with hundreds of thousands of random statements, it has
-not seen much real use yet.
-
 All features are explained with examples in L<SQL::Abstract::XS::Tutorial>.
 
 =head1 MOJO::PG AND MOJO::SQLITE
@@ -228,9 +225,9 @@ SQL for a condition that is always true, defaults to C<1=1>.
 
 =head1 DIALECTS
 
-Most SQL is the same everywhere. Where databases have different ways to write the same thing, the L</"dialect"> picks
-the right one. That is all it does: B<a dialect changes how something is written, never whether it is allowed>. What
-a database does not have is still generated, and it is the database that complains.
+Where databases have different ways to write the same thing, the L</"dialect"> picks the right one. That is all it
+does: B<a dialect changes how something is written, never whether it is allowed>. What a database does not have is
+still generated, and it is the database that complains.
 
   Feature                                 Pg        SQLite
   offset without limit                    OFFSET ?  LIMIT -1 OFFSET ?
@@ -245,8 +242,8 @@ a database does not have is still generated, and it is the database that complai
   Arrays as values                        yes       no, there are no array types
   -json with Mojo::Pg and Mojo::SQLite    yes       yes
 
-SQL in this table is what a dialect writes differently. For everything else, C<yes> and C<no>, the statement is the
-same in all dialects, and it only depends on the database if it works. What is not listed works with both.
+SQL in this table is what a dialect writes differently, C<yes> and C<no> say if the database has the feature. What is
+not listed works with both.
 
 =head2 Pg
 

@@ -284,8 +284,7 @@ Names and values work too, which allows for the same column more than once.
   # "SELECT * FROM users WHERE ( name = ? OR name LIKE ? )", 'sri', 'jan%'
   $sql->select('users', '*', [name => 'sri', name => {-like => 'jan%'}]);
 
-C<-and> and C<-or> say how to combine what follows them, a hash or an array. They can be nested as deep as you will
-ever need.
+C<-and> and C<-or> say how to combine what follows them, a hash or an array.
 
   # "SELECT * FROM users WHERE ( ( role = ? OR age > ? ) AND active = ? )", 'admin', 18, 1
   $sql->select('users', '*', {active => 1, -or => [role => 'admin', age => {'>' => 18}]});
