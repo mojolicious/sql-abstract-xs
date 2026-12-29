@@ -22,6 +22,13 @@ my $pg = Mojo::Pg->new('postgresql://postgres@/test');
 $pg->abstract(SQL::Abstract::XS->new(array_datatypes => 1, name_sep => '.', quote_char => '"'));
 ```
 
+And with Mojo::SQLite, where the dialect takes care of what SQLite writes differently:
+
+```perl
+my $sqlite = Mojo::SQLite->new('sqlite:test.db');
+$sqlite->abstract(SQL::Abstract::XS->new(dialect => 'SQLite', name_sep => '.', quote_char => '"'));
+```
+
 ## How fast
 
 Microseconds, with Perl 5.42 and PostgreSQL 19 on an Apple M4 Max.

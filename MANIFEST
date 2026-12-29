@@ -31,6 +31,7 @@ XS.xs
 xt/bench-pg.pl
 xt/bench.pl
 xt/corpus.pl
+xt/dialects.t
 xt/differential.t
 xt/fuzz.t
 xt/guard.sh
