@@ -8,7 +8,7 @@ use 5.016;
 use strict;
 use warnings;
 
-our $VERSION = '1.02';
+our $VERSION = '1.03';
 
 require XSLoader;
 XSLoader::load('SQL::Abstract::XS', $VERSION);

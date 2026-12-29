@@ -1,5 +1,7 @@
 Revision history for SQL::Abstract::XS
 
+1.03  unreleased
+
 1.02  2026-12-29
         - Added dialect option for databases other than PostgreSQL, with SQLite as the first one. It makes an offset
           without a limit work there.
