@@ -5,7 +5,7 @@ it is and what has to stay true.
 
 ## Goals
 
-1. Generate the SQL of `SQL::Abstract::Pg` 1.01 on `SQL::Abstract` 2.000004, byte for byte, for everything both accept.
+1. Generate the SQL of `SQL::Abstract::Pg` 1.03 on `SQL::Abstract` 2.000004, byte for byte, for everything both accept.
 2. Be so fast that generating SQL stops being a cost.
 3. Never crash, hang, leak or run code, whatever the input is.
 4. Keep working for a very long time without maintenance.
@@ -184,8 +184,6 @@ finds out immediately. Different SQL is found out in production.
 
 - `xt/differential.t` runs each with every set of options through both modules. The results have to be identical, or
   both have to reject it, or the line is marked `## strict` (we reject) or `## fixed` (we differ on purpose).
-  Both tests read `{-json => ...}` and `{json => ...}` as the same bind value, because SQL::Abstract::Pg 1.01 does not
-  get to see `-json` in values with SQL::Abstract 2.000004. That can go once SQL::Abstract::Pg handles it again.
 - `xt/pin.pl` writes the results to `t/01` to `t/09` as literal SQL, so the distribution tests the same statements
   without needing the original. Run it after `xt/differential.t` has passed, and read the diff.
 - `xt/random.t` generates random statements (`xt/lib/SQLAXSFuzz.pm`) and compares the two modules. A failure prints the

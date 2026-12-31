@@ -127,6 +127,8 @@ subtest q{new(array_datatypes => 1, name_sep => '.', quote_char => '"')} => sub 
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM "a" LEFT JOIN "b" ON ("b"."c" = "a"."d" AND "b"."e" = "a"."f")'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
@@ -254,6 +256,8 @@ subtest q{new(name_sep => '.', quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM "a" LEFT JOIN "b" ON ("b"."c" = "a"."d" AND "b"."e" = "a"."f")'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
@@ -373,6 +377,8 @@ subtest q{new()} => sub {
   is $@ =~ s/ at \S+ line \d+\.\n//r,
     'Possible SQL injection attempt \'c;d\', use literal SQL (\\\'...\' or \\[\'...\']) if this is intended',
     'right error';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM a LEFT JOIN b ON (b.c = a.d AND b.e = a.f)'], 'right statement';
   eval { $sql->insert('t', {a => 1}, {returning => 'a;b'}) };
   is $@ =~ s/ at \S+ line \d+\.\n//r,
     'Possible SQL injection attempt \'a;b\', use literal SQL (\\\'...\' or \\[\'...\']) if this is intended',
@@ -487,6 +493,8 @@ subtest q{new(name_sep => '.', quote_char => '`', case => 'lower')} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['select * from `a` join `b` on (`b`.`c;d` = `a`.`e`)'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['select * from `a` left join `b` on (`b`.`c` = `a`.`d` and `b`.`e` = `a`.`f`)'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['insert into `t` (`a`) values (?)  returning `a;b`', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['update `t` set `a;b` = ?', 1], 'right statement';
@@ -596,6 +604,8 @@ subtest q{new(name_sep => '.', quote_char => ['[', ']'])} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM [a] JOIN [b] ON ([b].[c;d] = [a].[e])'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM [a] LEFT JOIN [b] ON ([b].[c] = [a].[d] AND [b].[e] = [a].[f])'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO [t] ([a]) VALUES (?)  RETURNING [a;b]', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE [t] SET [a;b] = ?', 1], 'right statement';
@@ -726,6 +736,8 @@ subtest q{new(name_sep => '.', quote_char => '"', escape_char => '\\')} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM "a" LEFT JOIN "b" ON ("b"."c" = "a"."d" AND "b"."e" = "a"."f")'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
@@ -850,6 +862,8 @@ subtest q{new(name_sep => '::', quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b.c;d" = "a.e")'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM "a" LEFT JOIN "b" ON ("b.b.c" = "a.a.d" AND "b.e" = "a.f")'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
@@ -974,6 +988,8 @@ subtest q{new(name_sep => '', quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b.c;d" = "a.e")'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM "a" LEFT JOIN "b" ON ("b.b.c" = "a.a.d" AND "b.e" = "a.f")'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
@@ -1101,6 +1117,8 @@ subtest q{new(quote_char => '"')} => sub {
     'right statement';
   is_deeply [$sql->select(['a', ['b', 'c;d' => 'e']])], ['SELECT * FROM "a" JOIN "b" ON ("b"."c;d" = "a"."e")'],
     'right statement';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM "a" LEFT JOIN "b" ON ("b"."c" = "a"."d" AND "b"."e" = "a"."f")'], 'right statement';
   is_deeply [$sql->insert('t', {a => 1}, {returning => 'a;b'})],
     ['INSERT INTO "t" ("a") VALUES (?)  RETURNING "a;b"', 1], 'right statement';
   is_deeply [$sql->update('t', {'a;b' => 1})], ['UPDATE "t" SET "a;b" = ?', 1], 'right statement';
@@ -1220,6 +1238,8 @@ subtest q{new(name_sep => '.')} => sub {
   is $@ =~ s/ at \S+ line \d+\.\n//r,
     'Possible SQL injection attempt \'c;d\', use literal SQL (\\\'...\' or \\[\'...\']) if this is intended',
     'right error';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM a LEFT JOIN b ON (b.c = a.d AND b.e = a.f)'], 'right statement';
   eval { $sql->insert('t', {a => 1}, {returning => 'a;b'}) };
   is $@ =~ s/ at \S+ line \d+\.\n//r,
     'Possible SQL injection attempt \'a;b\', use literal SQL (\\\'...\' or \\[\'...\']) if this is intended',
@@ -1344,6 +1364,8 @@ subtest q{new(escape_char => '', quote_char => '', name_sep => '.', case => 'upp
   is $@ =~ s/ at \S+ line \d+\.\n//r,
     'Possible SQL injection attempt \'c;d\', use literal SQL (\\\'...\' or \\[\'...\']) if this is intended',
     'right error';
+  is_deeply [$sql->select(['a', [-left => 'b', 'b.c' => 'a.d', e => 'f']])],
+    ['SELECT * FROM a LEFT JOIN b ON (b.c = a.d AND b.e = a.f)'], 'right statement';
   eval { $sql->insert('t', {a => 1}, {returning => 'a;b'}) };
   is $@ =~ s/ at \S+ line \d+\.\n//r,
     'Possible SQL injection attempt \'a;b\', use literal SQL (\\\'...\' or \\[\'...\']) if this is intended',

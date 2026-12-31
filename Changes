@@ -1,6 +1,7 @@
 Revision history for SQL::Abstract::XS
 
 1.03  unreleased
+        - Fixed joins with columns that come with their table when name_sep is not set, like SQL::Abstract::Pg 1.03.
 
 1.02  2026-12-29
         - Added dialect option for databases other than PostgreSQL, with SQLite as the first one. It makes an offset

@@ -4,7 +4,7 @@ use Test::More;
 
 # Every statement of the corpus, with every set of options, has to be byte-identical to what SQL::Abstract::Pg
 # generates, or be rejected by both. The exceptions are marked in xt/corpus.pl.
-plan skip_all => 'SQL::Abstract::Pg required' unless eval 'use SQL::Abstract::Pg; 1';
+plan skip_all => 'SQL::Abstract::Pg 1.03 required' unless eval 'use SQL::Abstract::Pg 1.03; 1';
 
 use FindBin;
 use SQL::Abstract::XS;
@@ -43,12 +43,6 @@ for my $set (@{$corpus->{sets}}) {
         }
         next if $tag eq 'fixed';
 
-        # SQL::Abstract 2.000004 binds {-json => ...} in values before SQL::Abstract::Pg 1.01 gets to see it, so
-        # {-json => ...} and {json => ...} are the same bind value here
-        for (@got, @want) {
-          my $value = ref $_ eq 'ARRAY' && @$_ == 2 ? $_->[1] : $_;
-          $_ = {json => $value->{-json}} if ref $value eq 'HASH' && keys %$value == 1 && exists $value->{-json};
-        }
         next if is_deeply \@got, \@want, "$name $code ($context)";
         $failed++;
         diag "SQL::Abstract::Pg died: $pg_error" if $pg_error;

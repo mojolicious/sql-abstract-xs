@@ -61,7 +61,7 @@ The first line is the average of eight typical statements, the other two are who
 PostgreSQL server. See L</"PERFORMANCE">.
 
 For everything both modules accept, the SQL and the bind values are exactly the same as those of L<SQL::Abstract::Pg>
-1.01 with L<SQL::Abstract> 2.000004, down to the whitespace. For other databases than PostgreSQL there are
+1.03 with L<SQL::Abstract> 2.000004, down to the whitespace. For other databases than PostgreSQL there are
 L</"DIALECTS">. What the two modules do not have in common:
 
 =over 2
@@ -181,8 +181,8 @@ How conditions in an array are combined, C<and> or C<or>, defaults to C<or>.
   # 'SELECT "users"."name" FROM "public"."users"'
   $sql->select('public.users', ['users.name']);
 
-Separator between the parts of a name, which are quoted one by one. Without it names are split at dots, but columns
-in joins are not recognized as coming with their table. With an empty string a name is quoted as a whole.
+Separator between the parts of a name, which are quoted one by one, defaults to C<.>. With an empty string a name is
+quoted as a whole, and columns in joins are not recognized as coming with their table.
 
   my $whole = SQL::Abstract::XS->new(name_sep => '', quote_char => '"');
 
@@ -449,10 +449,6 @@ Different on purpose:
 
 =item * Values in L</"insert"> and L</"update"> are always bind values, there is no C<hashref_expressions> option and
 L</"array_datatypes"> cannot be turned off. This is what L<SQL::Abstract> does by default since version 2.000004.
-
-=item * C<{-json =E<gt> $value}> as a value in L</"insert"> and L</"update"> becomes C<{json =E<gt> $value}>, as it
-did with older versions of L<SQL::Abstract>. With version 2.000004 L<SQL::Abstract::Pg> 1.01 does not get to see it,
-and the hash is passed on as it is.
 
 =item * An empty string for C<returning> in L</"update"> and L</"delete"> is no C<RETURNING> clause. The original
 generates C<RETURNING ""> for it with an empty L</"name_sep">.

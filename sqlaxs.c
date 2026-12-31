@@ -45,7 +45,7 @@ struct sqlaxs_opts {
   U8   quote_left_len, quote_right_len, escape_len, name_sep_len;
   U8   cmp_len, cmp_json_len, cmp_raw_len, sqltrue_len, sqlfalse_len;
   I8   cmp_null;      /* "column => undef" is IS NULL (1), IS NOT NULL (0) or an error (-1) */
-  bool lower, columns, logic_or, whole_names;
+  bool lower, columns, logic_or;
   bool simple;        /* one byte closes and escapes a quoted identifier */
   bool sqlite;        /* the dialect is SQLite and not Pg */
   bool taint;         /* an option that ends up in every statement was tainted */
@@ -536,8 +536,8 @@ static void ident(pTHX_ ctx *c, const slice *name) {
   RECODE(s);
   end = s.p + s.len;
 
-  /* SQL::Abstract splits on "." if there is no name_sep. Only an empty one keeps quoted names in one piece. */
-  if (!sep_len && !(quote && o->whole_names)) {
+  /* An empty name_sep keeps quoted names in one piece, but names without quotes are still checked part by part */
+  if (!sep_len && !quote) {
     sep     = ".";
     sep_len = 1;
   }
@@ -2013,7 +2013,7 @@ SV *sqlaxs_new(pTHX_ SV *klass, SV **args, I32 n) {
 
   v = val[O_SEP];
   if (is_set(aTHX_ v)) o.name_sep_len = option_string(aTHX_ &o, v, o.name_sep, MAX_OPT, option_names[O_SEP]);
-  else o.whole_names = option_kind(v) != T_UNDEF;
+  else if (option_kind(v) == T_UNDEF) o.name_sep[o.name_sep_len++] = '.';
 
   v = val[O_CASE];
   if (is_set(aTHX_ v)) {
