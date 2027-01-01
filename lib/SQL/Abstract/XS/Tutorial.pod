@@ -16,8 +16,9 @@ module. Unless an example says otherwise, it uses a generator without options.
 
 =head1 STATEMENTS AND VALUES
 
-Every method returns a statement with placeholders, followed by the values for them. Values never become part of the
-statement, which is what makes it safe to use them no matter where they come from.
+Every method returns a statement with placeholders, followed by the values for them. Strings, numbers and objects that
+are used as values never become part of the statement, which is what makes it safe to use them no matter where they come
+from. Arrays and hashes have a meaning in conditions, see L</"Data from outside"> before you use decoded JSON there.
 
   # "SELECT * FROM users WHERE ( age = ? AND name = ? )", 42, 'sri'
   my ($stmt, @bind) = $sql->select('users', '*', {name => 'sri', age => 42});
@@ -212,12 +213,13 @@ C<-between> and C<-not_between> take an array with two values.
 
 =head2 Other columns
 
-A value is always a value. To compare with another column use C<-ident>.
+A string is always a value. To compare with another column use C<-ident>.
 
   # "SELECT * FROM users WHERE ( name = nickname AND updated > created )"
   $sql->select('users', '*', {updated => {'>' => {-ident => 'created'}}, name => {-ident => 'nickname'}});
 
-And C<-value> is for a value that would be taken for something else, like an array for a column with an array type.
+And C<-value> is for a value that would be taken for something else, like an array for a column with an array type, or
+L<data that could be anything|/"Data from outside">.
 
   # "SELECT * FROM users WHERE roles = ?", ['admin', 'editor']
   $sql->select('users', '*', {roles => {-value => ['admin', 'editor']}});
@@ -229,8 +231,8 @@ An operator in place of a value is a function that is called with the value.
   # "SELECT * FROM users WHERE name = LOWER(?)", 'SRI'
   $sql->select('users', '*', {name => {'=' => {-lower => 'SRI'}}});
 
-With an array it gets more than one argument. Arguments are values, to pass anything else use C<-ident> and literal
-SQL.
+With an array it gets more than one argument. Strings and numbers are values here too, to pass anything else use
+C<-ident> and literal SQL.
 
   # "SELECT * FROM users WHERE name = COALESCE(nickname, ?)", 'nobody'
   $sql->select('users', '*', {name => {'=' => {-coalesce => [{-ident => 'nickname'}, 'nobody']}}});
@@ -244,6 +246,31 @@ Functions whose name would be taken for something else, or ends with a digit, ar
 
   # "SELECT * FROM users WHERE password = MD5(?)", 'secret'
   $sql->select('users', '*', {password => {'=' => {-func => ['md5', 'secret']}}});
+
+=head2 Data from outside
+
+Everything above works because arrays and hashes mean something in conditions. If you do not know what a value is,
+because it comes from decoded JSON or from a request, whoever sent it can use that too.
+
+  my $json = {id => {'>' => 0}};
+
+  # "SELECT * FROM users WHERE id > ?", 0
+  $sql->select('users', '*', {id => $json->{id}});
+
+It does not have to be an operator that exists, so this can be any SQL, and quoting names does not prevent it. Check
+that you got a string or a number, or use C<-value>, which makes a value of everything.
+
+  # "SELECT * FROM users WHERE id = ?", {'>' => 0}
+  $sql->select('users', '*', {id => {-value => $json->{id}}});
+
+That works after an operator, in lists and for arguments of functions too.
+
+  # "SELECT * FROM users WHERE ( age > ? AND id IN ( ?, ? ) AND name = LOWER(?) )", 18, 23, 24, 'SRI'
+  $sql->select('users', '*', {
+    id   => {-in => [map { {-value => $_} } 23, 24]},
+    age  => {'>' => {-value => 18}},
+    name => {'=' => {-lower => {-value => 'SRI'}}}
+  });
 
 =head2 Literal SQL
 
@@ -400,7 +427,7 @@ C<undef> is C<NULL> and literal SQL is literal SQL.
 
 Everything else is a value, whatever it looks like. Arrays and hashes are passed on to the database driver as they
 are, and the operators of conditions mean nothing here. That makes it safe to insert data that came from somewhere
-else. To call a function you need literal SQL.
+else, as long as you choose the columns. To call a function you need literal SQL.
 
   # "INSERT INTO users (name, roles) VALUES (lower(?), ?)", 'SRI', ['admin', 'editor']
   $sql->insert('users', {name => \['lower(?)', 'SRI'], roles => ['admin', 'editor']});
@@ -412,6 +439,12 @@ An array has values for all columns, in the order they have in the table.
 
   # "INSERT INTO users VALUES (?, ?, now())", 'sri', 'sri@example.com'
   $sql->insert('users', ['sri', 'sri@example.com', \'now()']);
+
+If the first of them is a hash, it is taken for an array of rows, and its keys for columns. Use C<-value> for values
+that could be a hash.
+
+  # "INSERT INTO events VALUES (?)", {type => 'login'}
+  $sql->insert('events', [{-value => {type => 'login'}}]);
 
 And literal SQL in place of the values is the rest of the statement.
 
@@ -520,8 +553,8 @@ In conditions an array is always a list of alternatives, and C<-value> makes it 
   $sql->select('users', '*', {roles => {'@>' => {-value => ['admin']}}});
 
 C<-json> wraps a value in a hash that L<Mojo::Pg> and L<Mojo::SQLite> encode as JSON before it is sent. Other drivers
-do not know what to do with it. A hash with nothing but C<-json> is the one hash that L</"INSERT"> and L</"UPDATE"> do
-not pass on as it is.
+do not know what to do with it. Hashes with nothing but C<-json> or C<-value> are the only ones that L</"INSERT"> and
+L</"UPDATE"> do not pass on as they are.
 
   # "INSERT INTO users (name, settings) VALUES (?, ?)", 'sri', {json => {theme => 'dark'}}
   $sql->insert('users', {name => 'sri', settings => {-json => {theme => 'dark'}}});

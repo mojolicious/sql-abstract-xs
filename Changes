@@ -2,6 +2,12 @@ Revision history for SQL::Abstract::XS
 
 1.03  unreleased
         - Fixed joins with columns that come with their table when name_sep is not set, like SQL::Abstract::Pg 1.03.
+        - Fixed quadratic time for names and operators with many newlines.
+        - Fixed bulk inserts, empty arrays in conditions and order_by, and long names taking time or memory that no
+          limit counted. A bulk insert with very many rows that leave out most of very many columns is an error now.
+        - Bind values with more than one gigabyte together are an error now.
+        - Improved documentation to explain that arrays and hashes are only values in insert and update, and that data
+          from outside needs -value in conditions.
 
 1.02  2026-12-29
         - Added dialect option for databases other than PostgreSQL, with SQLite as the first one. It makes an offset

@@ -335,6 +335,9 @@ data that comes from somewhere else, like decoded JSON, can be inserted as it is
 references to literal SQL (C<\'now()'> and C<\['lower(?)', $name]>), C<{-json =E<gt> $value}> for L<Mojo::Pg>, which
 becomes C<{json =E<gt> $value}>, and C<{-value =E<gt> $value}>, which becomes C<$value>.
 
+The keys of a hash are column names and not data. That includes an array that starts with such a hash, which
+is an array of rows. If a value in C<\@values> could be a hash, use C<{-value =E<gt> $value}> for it.
+
   # "INSERT INTO users (email, name) VALUES (?, ?), (?, DEFAULT)", 'sri@example.com', 'sri', 'jan@example.com'
   $sql->insert('users', [{name => 'sri', email => 'sri@example.com'}, {email => 'jan@example.com'}]);
 
@@ -439,7 +442,7 @@ order by, and arrays nested more than two levels deep.
 
 =item * Tied arrays and hashes, tied values inside of data structures, references to code and globs, data
 structures nested more than 100 levels deep or with more than 16 million expressions, and statements with more than
-65535 bind values. See L</"SECURITY">.
+65535 bind values or more than one gigabyte of them. See L</"SECURITY">.
 
 =back
 
@@ -482,8 +485,19 @@ exception.
 
 =head1 SECURITY
 
-Values always become placeholders, never part of the statement. In L</"insert"> and L</"update"> that includes
-arrays and hashes, so no data can turn into SQL there. What ends up in the statement is:
+Strings, numbers and objects that are used as values always become placeholders, never part of the statement. In
+L</"insert"> and L</"update"> the same is true for arrays and hashes as the value of a column.
+
+In conditions arrays and hashes are not values but expressions, with operators, functions and names of their own. That
+is the case everywhere a value can be: for a column, after an operator, in the lists of C<-in> and C<-between>, and for
+the arguments of functions. L</"quote_char"> does not change that. So never use data there that could be an array or a
+hash, like decoded JSON or the parameters of a request, without checking it first, or make it a value with C<-value>,
+which works in all of these places.
+
+  # "SELECT * FROM users WHERE id = ?", {'>' => 0}
+  $sql->select('users', '*', {id => {-value => {'>' => 0}}});
+
+What ends up in the statement is:
 
 =over 2
 
@@ -491,7 +505,8 @@ arrays and hashes, so no data can turn into SQL there. What ends up in the state
 one string (C<'id, name'>). It is used as it is. Never put anything in it that you have not written yourself.
 
 =item * Names of tables and columns. With L</"quote_char"> they are quoted, and quote characters in them escaped.
-Without it they are checked like operators.
+Without it they are only checked for a semicolon and a line that starts with C<GO>, which does not make it safe to use
+input from a user, like a column to order by. Compare it with a list of the names you allow.
 
 =item * Operators and function names. They are refused if they contain a semicolon, a line that starts with C<GO>,
 anything that is not printable ASCII, or are longer than 64 characters. This is the protection L<SQL::Abstract> has,
@@ -515,7 +530,9 @@ stack overflow.
 
 =item * A statement can have 65535 bind values and be one gigabyte long, which is what PostgreSQL takes. Data that
 uses the same array or hash in many places can ask for more than any amount of memory holds, and is an error too.
-So is data that takes more than 16 million expressions to walk, even if no SQL comes of it.
+So are more than one gigabyte of bind values, and data that takes more than 16 million expressions to walk, even if no
+SQL comes of it. Names count with their length where they have to be looked at again and again, like for every row of an
+L</"insert">.
 
 =item * An exception leaves nothing behind, no memory and no state.
 

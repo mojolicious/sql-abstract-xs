@@ -54,7 +54,10 @@ reason to run `xt/random.t` with new seeds after every change.
 **Values of `INSERT` and `UPDATE` are data** (`push_data`). Arrays and hashes are bind values and nobody looks inside
 of them, so a decoded JSON document cannot become SQL. This is what SQL::Abstract does since 2.000004 (CVE-2026-121265
 and CVE-2026-159183), and here it cannot be turned off. The only hashes that are taken apart have exactly one key,
-`-json` or `-value`. Do not add more: every key that means something there is one that data from outside can use.
+`-json` or `-value`. Do not add more: every key that means something there is one that data from outside can use. This
+is about the values of columns. An array with a hash as its first element is a list of rows, as in the original, and the
+keys of rows are names. Conditions are different too, there arrays and hashes are expressions wherever a value can be.
+Both have to stay that way to generate the same SQL, so the documentation tells users about `-value`.
 
 **Positions in the buffer are remembered everywhere.** So the buffer never changes its encoding once something has
 been written to it. See "Bytes and characters".
@@ -131,8 +134,11 @@ it protects against.
    end there instead of in a stack overflow. Size is limited to what PostgreSQL takes, `MAX_BINDS` (65535) and
    `MAX_SQL` (1 GiB). Data that uses the same array in many places is small and not circular, but can ask for a
    statement of any size, and ends there instead of when memory runs out. If it turns into no SQL at all, neither
-   limit ends it, so work is limited too: `DEEPER` also counts to `MAX_STEPS` (16 million expressions). The bytes of
-   a name that is checked and not written (`check_ident`) count as steps as well.
+   limit ends it, so work is limited too: `DEEPER` also counts to `MAX_STEPS` (16 million expressions). Everything
+   else that takes time or memory and writes nothing for it has to count with `work`: elements that are skipped, and
+   the bytes of names that are checked, sorted, looked up or copied. The largest insert PostgreSQL takes, with the
+   longest names it has, uses three quarters of that. The bytes of all bind values together are limited to `MAX_SQL`
+   (`count_copy`).
 3. **Errors are `croak` and nothing needs cleaning up.** Everything allocated is a mortal or owned by one. No
    `malloc`, no `SAVEDESTRUCTOR`. Every hash is left with its iterator reset, the way `keys` leaves it, so an `each`
    in the caller's code works afterwards. That includes a `croak` inside an iteration.

@@ -321,6 +321,59 @@ subtest 'Data that uses the same structure many times' => sub {
   error_like sub { $sql->values(\%values) }, qr/^More than 65535 bind values are not supported/, 'too many values';
 };
 
+# Small data that asks for a lot of work or memory, and that the limits for values and the statement do not stop
+subtest 'Work that leaves nothing behind' => sub {
+  my $large = qr/^Data structure is too large at/;
+
+  my $none = [([]) x 10_000];
+  error_like sub { $sql->where([($none) x 10_000]) }, $large, 'conditions without conditions';
+  error_like sub { $sql->select('t', '*', undef, [([({-desc => $none}) x 100]) x 100]) }, $large, 'nothing to order by';
+
+  my %row   = map { ("k$_" => 1) } 1 .. 10_000;
+  my $first = (keys %row)[0];
+  error_like sub { $sql->insert('t', [(\%row) x 1_000]) }, $large, 'the same row many times';
+  is +(each %row)[0], $first, 'iterator is reset';
+  error_like sub {
+    $sql->insert('t', [map { {"k$_" => 1} } 1 .. 10_000]);
+  }, $large, 'many rows with a column of their own';
+
+  my $long = 'x' x 1_000_000;
+  error_like sub {
+    $sql->insert('t', [{$long => 1}, map { {a => 1} } 1 .. 100]);
+  }, $large, 'a long name that most rows do not have';
+  error_like sub { $sql->where([({('.' x 1_000_000) . 'a' => []}) x 100]) },      $large, 'a long name to look at';
+  error_like sub { $sql->where([({"${long}a" => [], "${long}b" => []}) x 100]) }, $large, 'long names to sort';
+  my $columns = SQL::Abstract::XS->new(bindtype => 'columns');
+  error_like sub { $columns->where({$long => {-in => [1 .. 100]}}) }, $large, 'a long name for every value';
+
+  # The largest insert PostgreSQL takes, with the longest names it has
+  my @names  = map { sprintf 'c%062d', $_ } 1 .. 15;
+  my @insert = $columns->insert('t', [({map { $_ => 1 } @names}) x 4_369]);
+  is scalar @insert, 65_536, 'a large insert is fine';
+};
+
+subtest 'Names with many blank lines' => sub {
+  my $unquoted = SQL::Abstract::XS->new;
+  my $name     = 'a' . "\n" x 1_000_000;
+  is scalar $unquoted->select($name), "SELECT * FROM $name", 'name';
+  error_like sub { $sql->where({"-$name" => 1}) },       qr/^Operator ".+" is too long/,      'operator';
+  error_like sub { $unquoted->select("a\n\n \n go x") }, qr/^Possible SQL injection attempt/, 'still checked';
+};
+
+subtest 'Data from outside is a value with -value' => sub {
+  my @data = ({'= 0 OR 1 =' => 1}, {-func => ['1) OR (1', 1]}, {-pg_sleep => 10}, ['-pg_sleep', 10], [], {});
+  for my $data (@data) {
+    my $value = {-value => $data};
+    is_deeply [$sql->where({a => $value})], [' WHERE ( "a" = ? )', $data], 'equality';
+    is_deeply [$sql->where({a => {'>'      => $value}})],             [' WHERE ( "a" > ? )',        $data], 'operator';
+    is_deeply [$sql->where({a => {-in      => [$value]}})],           [' WHERE ( "a" IN ( ? ) )',   $data], 'list';
+    is_deeply [$sql->where({a => {'='      => {-lower => $value}}})], [' WHERE ( "a" = LOWER(?) )', $data], 'function';
+    is_deeply [$sql->where({a => {-between => [$value, $value]}})],
+      [' WHERE ( ( "a" BETWEEN ? AND ? ) )', $data, $data], 'range';
+    is_deeply [$sql->insert('t', [$value, $value])], ['INSERT INTO "t" VALUES (?, ?)', $data, $data], 'insert';
+  }
+};
+
 subtest 'Objects are bind values and never asked for anything' => sub {
   my $object = bless [], 'SQLAXSTestOverloaded';
   local $SQLAXSTestCounter::CALLS = 0;

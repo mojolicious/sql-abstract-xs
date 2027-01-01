@@ -24,14 +24,15 @@
 #define SMALL_KEYS 12  /* hash keys sorted without allocating */
 #define SMALL_OPEN 8   /* parentheses around literal SQL matched without allocating */
 
-/* What PostgreSQL takes at most. Data that uses the same array or hash in many places can ask for far more than its
- * own size, and that ends here and not when memory runs out. */
+/* What PostgreSQL takes at most, MAX_SQL for the statement and for all bind values together. Data that uses the same
+ * array or hash in many places can ask for far more than its own size, and that ends here and not when memory runs
+ * out. */
 #define MAX_SQL   0x3fffffff
 #define MAX_BINDS 65535
 
 /* Expressions looked at. Shared data that turns into no SQL at all is not stopped by the limits above, and takes
- * time and not memory. MAX_BINDS values that are all nested MAX_DEPTH deep stay below this. The bytes of a name that
- * is checked and not written count too (check_ident). */
+ * time and not memory. MAX_BINDS values that are all nested MAX_DEPTH deep stay below this. The bytes of a name count
+ * too wherever it is looked at and not written (work), because MAX_SQL does not see those. */
 #define MAX_STEPS 0xffffff
 
 typedef sqlaxs_ctx   ctx;
@@ -105,6 +106,12 @@ enum { DIR_NONE, DIR_ASC, DIR_DESC };
     if (++c->steps > MAX_STEPS) croak("Data structure is too large"); \
   } STMT_END
 #define SHALLOWER c->depth--
+
+/* The same for everything that is not an expression and that no other limit sees */
+static void work(ctx *c, STRLEN n) {
+  if (n > MAX_STEPS - c->steps) croak("Data structure is too large");
+  c->steps += n;
+}
 
 /*
  * Output
@@ -344,13 +351,18 @@ static int key_cmp_qsort(const void *a, const void *b) {
 
 /* Hash entries in the order of "sort keys %$hash". They stay valid because nothing can change the hash while we
  * walk it. Iterating to the end leaves the iterator of the hash reset, like "keys" does. */
-static HE **sorted(pTHX_ HV *h, HE **small, I32 *np) {
-  I32  max = hv_iterinit(h), n = 0, a, b;
-  HE **v   = small, *he;
+static HE **sorted(pTHX_ ctx *c, HV *h, HE **small, I32 *np) {
+  I32    max = hv_iterinit(h), n = 0, a, b;
+  HE   **v   = small, *he;
+  STRLEN bytes = 0;
 
   if (max > SMALL_KEYS) v = (HE **)SvPVX(sv_2mortal(newSV((STRLEN)max * sizeof(HE *))));
   while ((he = hv_iternext(h)))
-    if (n < max) v[n++] = he;
+    if (n < max) {
+      bytes += HeKLEN(he);
+      v[n++] = he;
+    }
+  if (n > 1) work(c, bytes);
   if (n > SMALL_KEYS) qsort(v, n, sizeof(HE *), key_cmp_qsort);
   else
     for (a = 1; a < n; a++) {
@@ -379,9 +391,17 @@ static void push_bind(pTHX_ ctx *c, SV *sv) {
   c->bind[c->nbind++] = sv;
 }
 
+/* A string that is used in many places is copied for each of them */
+static void count_copy(ctx *c, SV *v) {
+  STRLEN n = SvPOKp(v) ? SvCUR(v) : 0;
+  if (n > MAX_SQL - c->copied) croak("Bind values are too long");
+  c->copied += n;
+}
+
 /* The caller gets copies, like "return @bind" would make them */
 static void push_copy(pTHX_ ctx *c, SV *v) {
   if (SvGMAGICAL(v)) check_magic(v);
+  count_copy(c, v);
   push_bind(aTHX_ c, sv_mortalcopy(v));
 }
 
@@ -395,6 +415,8 @@ static void push_value(pTHX_ ctx *c, SV *v) {
     return;
   }
   if (SvGMAGICAL(v)) check_magic(v);
+  count_copy(c, v);
+  if (col) work(c, col->len);
   pair = newAV();
   push_bind(aTHX_ c, sv_2mortal(newRV_noinc((SV *)pair)));
   av_push(pair, col ? newSVpvn_flags(col->p, col->len, col->utf8 ? SVf_UTF8 : 0) : newSV(0));
@@ -412,6 +434,7 @@ static void push_json(pTHX_ ctx *c, SV *v) {
   HV *h;
 
   if (SvGMAGICAL(v)) check_magic(v);
+  count_copy(c, v);
   h = newHV();
   push_bind(aTHX_ c, sv_2mortal(newRV_noinc((SV *)h)));
   (void)hv_stores(h, "json", newSVsv(v));
@@ -471,7 +494,7 @@ static void guard(pTHX_ const slice *s) {
     while (word < end && isSPACE(*word)) word++;
     if (end - word >= 3 && foldEQ(word, "go", 2) && isSPACE(word[2])) bad = TRUE;
     else {
-      line = (const char *)memchr(line, '\n', end - line);
+      line = (const char *)memchr(word, '\n', end - word); /* the lines before the word are blank */
       if (!line) break;
       line++;
     }
@@ -565,9 +588,7 @@ static void check_ident(pTHX_ ctx *c, const slice *name) {
   STRLEN mark = c->cur;
   bool   utf8 = c->utf8, restart = c->restart;
 
-  if (name->len > MAX_STEPS - c->steps) croak("Data structure is too large");
-  c->steps += name->len;
-
+  work(c, name->len);
   c->utf8 = name->utf8; /* nothing to recode, and nothing of this is kept */
   ident(aTHX_ c, name);
   c->cur     = mark;
@@ -932,7 +953,7 @@ static void spread_hash(pTHX_ ctx *c, const slice *col, HV *h, bool use_or) {
   I32   n, i;
   slice op_key;
 
-  he = sorted(aTHX_ h, small, &n);
+  he = sorted(aTHX_ c, h, small, &n);
   if (!n) croak("Column \"%" SVf "\" has an empty hash for a condition", SHOW(col));
   if (n > 1) PUT("( ");
   for (i = 0; i < n; i++) {
@@ -1107,6 +1128,7 @@ static int pair(pTHX_ ctx *c, const slice *key, SV *value) {
   /* Without a word character SQL::Abstract takes the key for an operator, we only do that for ASCII */
   for (i = 0; i < key->len; i++)
     if (isWORDCHAR_A(key->p[i]) || !UTF8_IS_INVARIANT((U8)key->p[i])) {
+      work(c, i);
       pair_ident(aTHX_ c, key, value);
       return R_SQL;
     }
@@ -1122,7 +1144,7 @@ static int hash_group(pTHX_ ctx *c, HV *h, bool use_or, bool from_op) {
   slice  key;
   int    r;
 
-  he = sorted(aTHX_ h, small, &n);
+  he = sorted(aTHX_ c, h, small, &n);
   if (!n) return R_UNDEF;
   if (n == 1) {
     key = key_slice(he[0]);
@@ -1172,7 +1194,10 @@ static int array_group(pTHX_ ctx *c, AV *av, bool use_or) {
       if (i >= n) croak("Condition \"%" SVf "\" has no value", SHOW(&key));
       r = pair(aTHX_ c, &key, ELEM(a, i));
     }
-    else if (t == T_ARRAY && !COUNT((AV *)SvRV(el))) r = R_UNDEF;
+    else if (t == T_ARRAY && !COUNT((AV *)SvRV(el))) {
+      work(c, 1);
+      r = R_UNDEF;
+    }
     else r = expr(aTHX_ c, el);
 
     if (r != R_UNDEF) defined++;
@@ -1339,6 +1364,7 @@ static void where_clause(pTHX_ ctx *c, SV *where, bool paren) {
 static void order_items(pTHX_ ctx *c, SV *v, int dir, int level, int *count) {
   int t = ref_kind(v);
 
+  work(c, 1);
   if (t == T_ARRAY) {
     SSize_t n, i;
     SV    **a = elems(v, &n);
@@ -1676,7 +1702,7 @@ static void set_values(pTHX_ ctx *c, HV *h) {
   I32   n, i;
   slice col;
 
-  he = sorted(aTHX_ h, small, &n);
+  he = sorted(aTHX_ c, h, small, &n);
   if (!n) croak("No values to set");
   for (i = 0; i < n; i++) {
     if (i) PUT(", ");
@@ -1695,7 +1721,7 @@ static void insert_hash(pTHX_ ctx *c, HV *h) {
   I32   n, i;
   slice col;
 
-  he = sorted(aTHX_ h, small, &n);
+  he = sorted(aTHX_ c, h, small, &n);
   if (!n) croak("No values to insert");
   PUT(" (");
   for (i = 0; i < n; i++) {
@@ -1724,7 +1750,8 @@ static void insert_rows(pTHX_ ctx *c, SV **rows, SSize_t n) {
   slice   col;
 
   for (i = 0; i < n; i++) {
-    HV *row;
+    HV    *row;
+    STRLEN bytes = 0;
     if (ref_kind(ELEM(rows, i)) != T_HASH) croak("bulk insert values must all be hash references");
     row = (HV *)SvRV(rows[i]);
     hv_iterinit(row);
@@ -1735,10 +1762,12 @@ static void insert_rows(pTHX_ ctx *c, SV **rows, SSize_t n) {
       }
       col = key_slice(e);
       (void)fetch_key(aTHX_ columns, &col, 1);
+      bytes += col.len + 1;
     }
+    work(c, bytes); /* after the loop, so the iterator is reset */
   }
 
-  he = sorted(aTHX_ columns, small, &nk);
+  he = sorted(aTHX_ c, columns, small, &nk);
   PUT(" (");
   for (k = 0; k < nk; k++) {
     if (k) PUT(", ");
@@ -1754,7 +1783,8 @@ static void insert_rows(pTHX_ ctx *c, SV **rows, SSize_t n) {
       if (k) PUT(", ");
       col    = key_slice(he[k]);
       c->col = &col;
-      v      = fetch_key(aTHX_ (HV *)SvRV(rows[i]), &col, 0);
+      work(c, col.len + 1);
+      v = fetch_key(aTHX_ (HV *)SvRV(rows[i]), &col, 0);
       if (v) data_value(aTHX_ c, *v);
       else KW("DEFAULT", "default");
     }
@@ -2078,6 +2108,7 @@ static void start(pTHX_ ctx *c, const sqlaxs_opts *opts) {
   c->col     = NULL;
   c->depth   = 0;
   c->steps   = 0;
+  c->copied  = 0;
   c->utf8 = c->restart = c->whole = FALSE;
   c->taint = c->opts->taint;
   SvPOK_only(c->sv);
@@ -2088,6 +2119,7 @@ static bool finish(pTHX_ ctx *c) {
   if (c->restart) {
     c->restart = FALSE;
     c->steps   = 0;
+    c->copied  = 0;
     c->cur     = 0;
     c->nbind   = 0;
     return TRUE;
@@ -2195,7 +2227,7 @@ void sqlaxs_values(pTHX_ ctx *c, const sqlaxs_opts *opts, SV *data) {
   }
   if (ref_kind(data) != T_HASH) croak("Values must be a hash");
 
-  he = sorted(aTHX_ (HV *)SvRV(data), small, &n);
+  he = sorted(aTHX_ c, (HV *)SvRV(data), small, &n);
   for (i = 0; i < n; i++) {
     SV *v  = HeVAL(he[i]);
     col    = key_slice(he[i]);
